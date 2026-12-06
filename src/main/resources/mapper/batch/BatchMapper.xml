@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.portfolio.reconciliation.batch.infrastructure.persistence.BatchMapper">
+
+    <sql id="batchColumns">
+        business_date, status, attempt_count, difference_count, last_error, updated_at
+    </sql>
+
+    <insert id="ensureBatch">
+        INSERT INTO reconciliation_batch (business_date) VALUES (#{date})
+        ON DUPLICATE KEY UPDATE business_date = reconciliation_batch.business_date
+    </insert>
+
+    <select id="findBatch" resultType="com.portfolio.reconciliation.batch.domain.Batch">
+        SELECT <include refid="batchColumns"/>
+        FROM reconciliation_batch
+        WHERE business_date = #{date}
+    </select>
+
+    <select id="lockBatch" resultType="com.portfolio.reconciliation.batch.domain.Batch">
+        SELECT <include refid="batchColumns"/>
+        FROM reconciliation_batch
+        WHERE business_date = #{date}
+        FOR UPDATE
+    </select>
+
+    <select id="history" resultType="com.portfolio.reconciliation.batch.domain.Batch">
+        SELECT <include refid="batchColumns"/>
+        FROM reconciliation_batch
+        <if test="before != null">WHERE business_date &lt; #{before}</if>
+        ORDER BY business_date DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="findImports" resultType="com.portfolio.reconciliation.batch.domain.StatementImport">
+        SELECT business_date, source, content_sha256, row_count, imported_by, imported_at
+        FROM statement_import
+        WHERE business_date = #{date}
+        ORDER BY source
+    </select>
+
+    <insert id="insertImport">
+        INSERT INTO statement_import (business_date, source, content_sha256, row_count, imported_by)
+        VALUES (#{date}, #{source}, #{fingerprint}, #{size}, #{actor})
+    </insert>
+
+    <insert id="insertEntries">
+        INSERT INTO statement_entry (business_date, source, transaction_id, amount, currency)
+        VALUES
+        <foreach item="entry" collection="entries" separator=",">
+            (#{date}, #{source}, #{entry.transactionId}, #{entry.amount}, #{entry.currency})
+        </foreach>
+    </insert>
+
+    <insert id="insertDiscrepancies">
+        <![CDATA[
+        INSERT INTO discrepancy (
+            business_date, transaction_id, kind, internal_amount, internal_currency,
+            channel_amount, channel_currency
+        )
+        SELECT i.business_date, i.transaction_id,
+               CASE
+                   WHEN c.transaction_id IS NULL THEN 'INTERNAL_ONLY'
+                   WHEN i.currency <> c.currency THEN 'CURRENCY_MISMATCH'
+                   ELSE 'AMOUNT_MISMATCH'
+               END,
+               i.amount, i.currency, c.amount, c.currency
+        FROM statement_entry i
+        LEFT JOIN statement_entry c ON c.business_date = i.business_date
+             AND c.source = 'CHANNEL' AND c.transaction_id = i.transaction_id
+        WHERE i.business_date = #{date} AND i.source = 'INTERNAL'
+              AND (c.transaction_id IS NULL OR i.currency <> c.currency OR i.amount <> c.amount)
+        UNION ALL
+        SELECT c.business_date, c.transaction_id, 'CHANNEL_ONLY', NULL, NULL, c.amount, c.currency
+        FROM statement_entry c
+        LEFT JOIN statement_entry i ON i.business_date = c.business_date
+             AND i.source = 'INTERNAL' AND i.transaction_id = c.transaction_id
+        WHERE c.business_date = #{date} AND c.source = 'CHANNEL' AND i.transaction_id IS NULL
+        ]]>
+    </insert>
+
+    <update id="markSucceeded">
+        UPDATE reconciliation_batch
+        SET status = 'SUCCEEDED', attempt_count = attempt_count + 1,
+            difference_count = #{differenceCount}, last_error = NULL
+        WHERE business_date = #{date}
+    </update>
+
+    <update id="markFailed">
+        UPDATE reconciliation_batch
+        SET status = 'FAILED', attempt_count = attempt_count + 1, last_error = 'DATABASE_WRITE_FAILED'
+        WHERE business_date = #{date}
+    </update>
+</mapper>

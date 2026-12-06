@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <title>交易对账平台</title>
+    <link rel="stylesheet" href="/assets/console.css">
+    <script type="module" src="/assets/console.js"></script>
+</head>
+<body>
+    <main id="login" class="login-screen">
+        <header class="masthead">
+            <div class="bar">
+                <div class="brand"><span class="brand-mark" aria-hidden="true"></span>交易对账平台</div>
+            </div>
+        </header>
+        <section class="login-box" aria-labelledby="login-heading">
+            <h1 id="login-heading">登录工作台</h1>
+            <form id="login-form" class="login-form">
+                <label>账号
+                    <input name="username" autocomplete="username" maxlength="64" required>
+                </label>
+                <label>密码
+                    <input name="password" type="password" autocomplete="current-password" maxlength="72" required>
+                </label>
+                <p id="login-error" class="message error" role="alert" hidden></p>
+                <button type="submit" class="button primary">登录</button>
+            </form>
+        </section>
+    </main>
+
+    <div id="console" hidden>
+        <header class="masthead">
+            <div class="bar">
+                <div class="brand"><span class="brand-mark" aria-hidden="true"></span>交易对账平台</div>
+                <nav aria-label="工作台导航">
+                    <button type="button" class="nav-button selected" id="workspace-tab" aria-current="page">对账工作台</button>
+                    <button type="button" class="nav-button" id="inbox-tab">待办差错</button>
+                    <button type="button" class="nav-button" id="history-tab">批次历史</button>
+                </nav>
+                <div class="account">
+                    <strong id="account-name"></strong><span id="account-role"></span>
+                    <button type="button" class="signout" id="signout">退出</button>
+                </div>
+            </div>
+        </header>
+
+        <main class="content">
+            <p id="notification" class="message" role="status" hidden></p>
+
+            <section id="workspace" aria-labelledby="workspace-heading">
+                <header class="page-header">
+                    <h1 id="workspace-heading">交易对账工作台</h1>
+                    <form id="date-form" class="date-form">
+                        <label for="business-date">业务日期</label>
+                        <input id="business-date" name="date" type="date" required min="1000-01-01" max="9999-12-31">
+                        <button type="submit" class="button secondary">查询批次</button>
+                    </form>
+                </header>
+
+                <section class="sheet" aria-labelledby="upload-heading">
+                    <div class="sheet-header">
+                        <h2 id="upload-heading">批次与账单</h2>
+                        <button type="button" id="run" class="button primary" disabled>执行对账</button>
+                    </div>
+                    <dl class="batch-summary" aria-label="批次概况">
+                        <div><dt>批次状态</dt><dd id="batch-status">—</dd></div>
+                        <div><dt>已导入账单</dt><dd id="import-count">0 / 2</dd></div>
+                        <div><dt>差错总数</dt><dd id="difference-count">—</dd></div>
+                        <div><dt>执行次数</dt><dd id="attempt-count">0</dd></div>
+                    </dl>
+                    <div class="statements">
+                        <form class="statement" id="internal-form">
+                            <h3>内部交易流水</h3>
+                            <p class="receipt" id="internal-receipt">尚未导入</p>
+                            <a class="sample" href="/samples/internal.csv" download>下载样例</a>
+                            <div class="upload-inputs">
+                                <label class="visually-hidden" for="internal-file">内部交易流水 CSV</label>
+                                <input id="internal-file" type="file" name="file" accept=".csv,text/csv" required>
+                                <button type="submit" class="button secondary">导入流水</button>
+                            </div>
+                        </form>
+                        <form class="statement" id="channel-form">
+                            <h3>渠道账单</h3>
+                            <p class="receipt" id="channel-receipt">尚未导入</p>
+                            <a class="sample" href="/samples/channel.csv" download>下载样例</a>
+                            <div class="upload-inputs">
+                                <label class="visually-hidden" for="channel-file">渠道账单 CSV</label>
+                                <input id="channel-file" type="file" name="file" accept=".csv,text/csv" required>
+                                <button type="submit" class="button secondary">导入账单</button>
+                            </div>
+                        </form>
+                    </div>
+                    <p class="sheet-note" id="batch-instruction" hidden></p>
+                </section>
+
+                <section class="sheet" aria-labelledby="cases-heading">
+                    <div class="sheet-header ledger-title">
+                        <h2 id="cases-heading">差错明细</h2>
+                    </div>
+                    <form class="table-toolbar" id="filters">
+                        <label>状态
+                            <select name="status"><option value="">全部状态</option><option value="OPEN">待处理</option><option value="IN_REVIEW">待复核</option><option value="CLOSED">已关闭</option></select>
+                        </label>
+                        <label>类型
+                            <select name="kind"><option value="">全部类型</option><option value="INTERNAL_ONLY">内部单边</option><option value="CHANNEL_ONLY">渠道单边</option><option value="AMOUNT_MISMATCH">金额不符</option><option value="CURRENCY_MISMATCH">币种不符</option></select>
+                        </label>
+                        <label>交易号 <input name="transactionId" placeholder="输入完整交易号" maxlength="64" pattern="[A-Za-z0-9_\-]{1,64}"></label>
+                        <div class="filter-actions">
+                            <button type="submit" class="button secondary">筛选</button>
+                            <button type="reset" class="button plain">清除</button>
+                        </div>
+                        <button type="button" class="button secondary toolbar-export" id="export" disabled>导出 CSV</button>
+                    </form>
+                    <div class="table-scroll" tabindex="0" role="region" aria-label="差错明细表">
+                        <table class="ledger">
+                            <thead>
+                                <tr><th scope="col">交易号</th><th scope="col">差错类型</th><th scope="col">内部金额</th><th scope="col">渠道金额</th><th scope="col">处理状态</th></tr>
+                            </thead>
+                            <tbody id="case-rows"></tbody>
+                        </table>
+                    </div>
+                    <div class="table-footer">
+                        <p id="case-count" aria-live="polite"></p>
+                        <button type="button" class="button secondary" id="more-cases" hidden>加载更多</button>
+                    </div>
+                </section>
+            </section>
+
+            <section id="inbox" aria-labelledby="inbox-heading" hidden>
+                <header class="page-header">
+                    <div>
+                        <h1 id="inbox-heading">待办差错</h1>
+                        <p class="inbox-context" id="inbox-context"></p>
+                    </div>
+                    <button type="button" id="refresh-inbox" class="button secondary">刷新待办</button>
+                </header>
+                <section class="sheet" aria-label="待办列表">
+                    <div class="table-scroll" tabindex="0" role="region" aria-label="待办差错表">
+                        <table class="inbox-table">
+                            <thead>
+                                <tr><th scope="col">业务日期</th><th scope="col">交易号</th><th scope="col">差错类型</th><th scope="col">内部金额</th><th scope="col">渠道金额</th></tr>
+                            </thead>
+                            <tbody id="inbox-rows"></tbody>
+                        </table>
+                    </div>
+                    <div class="table-footer">
+                        <p id="inbox-count" aria-live="polite"></p>
+                        <button type="button" class="button secondary" id="more-inbox" hidden>加载更多</button>
+                    </div>
+                </section>
+            </section>
+
+            <section id="history" aria-labelledby="history-heading" hidden>
+                <header class="page-header">
+                    <h1 id="history-heading">批次历史</h1>
+                    <button type="button" id="refresh-history" class="button secondary">刷新历史</button>
+                </header>
+                <section class="sheet history-sheet" aria-label="历史批次">
+                    <div class="table-scroll" tabindex="0" role="region" aria-label="批次历史表">
+                        <table class="history-table">
+                            <thead>
+                                <tr><th scope="col">业务日期</th><th scope="col">批次状态</th><th scope="col">差错数</th><th scope="col">执行次数</th><th scope="col">操作</th></tr>
+                            </thead>
+                            <tbody id="history-rows"></tbody>
+                        </table>
+                    </div>
+                    <div class="table-footer">
+                        <p id="history-count" aria-live="polite"></p>
+                        <button type="button" class="button secondary" id="more-history" hidden>加载更多</button>
+                    </div>
+                </section>
+            </section>
+        </main>
+    </div>
+
+    <dialog id="case-dialog" class="case-drawer" aria-labelledby="dialog-heading">
+        <div class="drawer">
+            <header class="drawer-header">
+                <div><p class="drawer-label">差错详情 · <span id="case-date"></span></p><h2 id="dialog-heading"></h2></div>
+                <form method="dialog"><button class="button secondary">关闭</button></form>
+            </header>
+            <div class="drawer-body">
+                <dl id="case-summary" class="case-summary"></dl>
+                <section class="audit-panel" aria-labelledby="audit-heading">
+                    <h3 id="audit-heading">处理记录</h3>
+                    <ol id="audit-list" class="audit-list"></ol>
+                    <p id="audit-empty">暂无处理记录</p>
+                </section>
+            </div>
+            <form id="case-form" class="case-form" hidden>
+                <label>处理说明 <textarea name="note" rows="3" maxlength="500" required></textarea></label>
+                <p id="case-error" class="message error" role="alert" hidden></p>
+                <div class="case-actions">
+                    <button type="submit" name="action" value="return" class="button secondary" id="return-case">退回经办</button>
+                    <button type="submit" name="action" value="submit" class="button primary" id="submit-case">提交复核</button>
+                    <button type="submit" name="action" value="review" class="button primary" id="review-case">复核关闭</button>
+                </div>
+            </form>
+        </div>
+    </dialog>
+</body>
+</html>

@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.portfolio.reconciliation.discrepancy.infrastructure.persistence.DiscrepancyMapper">
+
+    <sql id="discrepancyColumns">
+        id, business_date, transaction_id, kind, internal_amount, internal_currency,
+        channel_amount, channel_currency, status, submitted_by
+    </sql>
+
+    <select id="find" resultType="com.portfolio.reconciliation.discrepancy.domain.Discrepancy">
+        SELECT <include refid="discrepancyColumns"/>
+        FROM discrepancy
+        WHERE id = #{id}
+    </select>
+
+    <select id="lock" resultType="com.portfolio.reconciliation.discrepancy.domain.Discrepancy">
+        SELECT <include refid="discrepancyColumns"/>
+        FROM discrepancy
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
+    <select id="page" resultType="com.portfolio.reconciliation.discrepancy.domain.Discrepancy">
+        SELECT <include refid="discrepancyColumns"/>
+        FROM discrepancy
+        WHERE business_date = #{date} AND id &gt; #{afterId}
+        <if test="filter.status != null">AND status = #{filter.status}</if>
+        <if test="filter.kind != null">AND kind = #{filter.kind}</if>
+        <if test="filter.transactionId != null">AND transaction_id = #{filter.transactionId}</if>
+        ORDER BY id
+        LIMIT #{limit}
+    </select>
+
+    <select id="inbox" resultType="com.portfolio.reconciliation.discrepancy.domain.Discrepancy">
+        SELECT <include refid="discrepancyColumns"/>
+        FROM discrepancy
+        WHERE status = #{status}
+        <if test="afterDate != null">
+            AND (business_date &gt; #{afterDate}
+                 OR (business_date = #{afterDate} AND id &gt; #{afterId}))
+        </if>
+        ORDER BY business_date, id
+        LIMIT #{limit}
+    </select>
+
+    <update id="submit">
+        UPDATE discrepancy SET status = 'IN_REVIEW', submitted_by = #{actor} WHERE id = #{id}
+    </update>
+
+    <update id="close">
+        UPDATE discrepancy SET status = 'CLOSED' WHERE id = #{id}
+    </update>
+
+    <update id="returnToOperator">
+        UPDATE discrepancy SET status = 'OPEN', submitted_by = NULL WHERE id = #{id}
+    </update>
+
+    <insert id="appendAudit">
+        INSERT INTO discrepancy_audit (discrepancy_id, from_status, to_status, actor, note)
+        VALUES (#{id}, #{from}, #{to}, #{actor}, #{note})
+    </insert>
+
+    <select id="audit" resultType="com.portfolio.reconciliation.discrepancy.domain.DiscrepancyAudit">
+        SELECT id, from_status, to_status, actor, note, occurred_at
+        FROM discrepancy_audit
+        WHERE discrepancy_id = #{id}
+        ORDER BY id
+    </select>
+</mapper>

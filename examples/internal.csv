@@ -1,0 +1,5 @@
+transaction_id,amount,currency
+TX-001,100.00,CNY
+TX-002,52.10,CNY
+TX-003,15.50,CNY
+TX-004,67.20,CNY

@@ -1,0 +1,9 @@
+target/
+node_modules/
+.idea/
+*.iml
+.vscode/
+.env
+*.log
+deploy/secrets/
+deploy/backups/

@@ -1,0 +1,14 @@
+server:
+  forward-headers-strategy: framework
+  servlet:
+    session:
+      cookie:
+        secure: true
+
+spring:
+  flyway:
+    enabled: false
+
+reconciliation:
+  security:
+    accounts-file: ${RECON_ACCOUNTS_FILE}

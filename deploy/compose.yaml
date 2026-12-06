@@ -1,0 +1,133 @@
+x-database-url: &database-url "jdbc:mysql://db:3306/bank_reconciliation?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&sslMode=REQUIRED&connectTimeout=2000&socketTimeout=30000"
+
+services:
+  db:
+    image: ${MYSQL_IMAGE:-mysql:${MYSQL_IMAGE_TAG:-8.4}}
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: bank_reconciliation
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/mysql-root
+    volumes:
+      - database:/var/lib/mysql
+      - db-socket:/var/run/mysqld
+      - ./mysql/init-accounts.sh:/docker-entrypoint-initdb.d/10-accounts.sh:ro
+    secrets: [mysql-root, mysql-app, mysql-migrator]
+    networks: [database-net]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    stop_grace_period: 45s
+
+  migrate:
+    image: bank-reconciliation:${RECON_IMAGE_TAG:-release}
+    pull_policy: never
+    command: ["--migrate-only"]
+    environment:
+      DB_URL: *database-url
+      DB_USERNAME: recon_migrator
+      MIGRATION_PASSWORD_FILE: /run/secrets/mysql-migrator
+    secrets: [mysql-migrator]
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [database-net]
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  db-permissions:
+    image: ${MYSQL_IMAGE:-mysql:${MYSQL_IMAGE_TAG:-8.4}}
+    entrypoint: ["sh", "/usr/local/bin/apply-runtime-grants.sh"]
+    network_mode: none
+    read_only: true
+    volumes:
+      - db-socket:/var/run/mysqld:ro
+      - ./mysql/apply-runtime-grants.sh:/usr/local/bin/apply-runtime-grants.sh:ro
+    secrets: [mysql-root]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  app:
+    image: bank-reconciliation:${RECON_IMAGE_TAG:-release}
+    build:
+      context: ..
+      args:
+        MAVEN_MIRROR_URL: ${MAVEN_MIRROR_URL:-}
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: production
+      SPRING_CONFIG_IMPORT: configtree:/run/secrets/
+      SERVER_ADDRESS: 0.0.0.0
+      DB_URL: *database-url
+      DB_USERNAME: recon_app
+      RECON_ACCOUNTS_FILE: /run/secrets/accounts
+    secrets:
+      - source: mysql-app
+        target: spring.datasource.password
+      - accounts
+    depends_on:
+      db-permissions:
+        condition: service_completed_successfully
+    networks: [database-net, proxy-net]
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "4", "http://127.0.0.1:8080/actuator/health/readiness"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    stop_grace_period: 40s
+
+  proxy:
+    image: ${NGINX_IMAGE:-nginx:${NGINX_IMAGE_TAG:-stable-alpine}}
+    restart: unless-stopped
+    ports:
+      - "${HTTPS_BIND:-127.0.0.1}:${HTTPS_PORT:-443}:8443"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    secrets: [tls-cert, tls-key]
+    networks: [proxy-net, edge]
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      # The container-local probe verifies the proxy route. Clients validate the public-facing certificate.
+      test: ["CMD", "curl", "--fail", "--silent", "--insecure", "--max-time", "6", "https://127.0.0.1:8443/healthz"]
+      interval: 5s
+      timeout: 7s
+      retries: 6
+      start_period: 10s
+
+secrets:
+  mysql-root:
+    file: ${RECON_SECRETS_DIR:-./secrets}/mysql-root
+  mysql-app:
+    file: ${RECON_SECRETS_DIR:-./secrets}/mysql-app
+  mysql-migrator:
+    file: ${RECON_SECRETS_DIR:-./secrets}/mysql-migrator
+  accounts:
+    file: ${RECON_SECRETS_DIR:-./secrets}/accounts
+  tls-cert:
+    file: ${RECON_SECRETS_DIR:-./secrets}/tls-cert.pem
+  tls-key:
+    file: ${RECON_SECRETS_DIR:-./secrets}/tls-key.pem
+
+networks:
+  database-net:
+    internal: true
+  proxy-net:
+    internal: true
+  edge:
+
+volumes:
+  database:
+  db-socket:

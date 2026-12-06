@@ -1,0 +1,58 @@
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  servlet:
+    session:
+      timeout: 15m
+      tracking-modes: cookie
+      cookie:
+        name: RECON_SESSION
+        http-only: true
+        same-site: lax
+  error:
+    whitelabel:
+      enabled: false
+
+spring:
+  application:
+    name: bank-reconciliation
+  datasource:
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3307/bank_reconciliation?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true}
+    username: ${DB_USERNAME:reconciliation}
+    password: ${DB_PASSWORD}
+    hikari:
+      connection-timeout: 3000
+      validation-timeout: 1000
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 3MB
+
+mybatis:
+  mapper-locations: classpath*:mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+    arg-name-based-constructor-auto-mapping: true
+
+reconciliation:
+  security:
+    operator-password: ${OPERATOR_PASSWORD}
+    reviewer-password: ${REVIEWER_PASSWORD}
+
+management:
+  health:
+    db:
+      enabled: false
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,databaseReadiness
