@@ -1,6 +1,7 @@
 import { createClient, RequestError } from "./api.js";
 
 const $ = id => document.getElementById(id);
+const MAX_BULK_SELECTION = 100;
 const request = createClient();
 const batchStatus = { WAITING: "待对账", FAILED: "执行失败", SUCCEEDED: "已完成" };
 const caseStatus = { OPEN: "待处理", IN_REVIEW: "待复核", CLOSED: "已关闭" };
@@ -17,9 +18,12 @@ const dateFormat = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Shanghai" 
 
 const state = {
     request: null, session: null, date: dateFormat.format(new Date()),
-    batch: null, filters: new URLSearchParams(),
+    batch: null, summary: null, filters: new URLSearchParams(),
     view: "workspace", cases: [], caseCursor: null, detail: null,
-    inbox: [], inboxCursor: null, history: [], historyCursor: null, busy: false
+    inbox: [], inboxCursor: null, inboxFilters: new URLSearchParams(),
+    history: [], historyCursor: null, historyStatus: "",
+    selectedWorkspaceIds: new Set(), selectedInboxIds: new Set(),
+    busy: false
 };
 
 function element(tag, text, className) {
@@ -73,6 +77,29 @@ function isOperator() {
     return state.session?.role === "OPERATOR";
 }
 
+function isEligibleForRole(item) {
+    if (!state.session) return false;
+    return isOperator() ? item.status === "OPEN" : item.status === "IN_REVIEW";
+}
+
+function updateBulkBar(scope) {
+    const selected = scope === "workspace" ? state.selectedWorkspaceIds : state.selectedInboxIds;
+    const items = scope === "workspace" ? state.cases : state.inbox;
+    const eligible = items.filter(isEligibleForRole);
+    const bar = $(scope + "-bulk-bar");
+    const selectAll = $(scope + "-select-all");
+    bar.hidden = selected.size === 0;
+    $(scope + "-bulk-count").textContent = "已选 " + selected.size + " / " + MAX_BULK_SELECTION + " 条";
+    $(scope + "-bulk-submit").hidden = !isOperator();
+    $(scope + "-bulk-review").hidden = isOperator();
+    $(scope + "-bulk-return").hidden = isOperator();
+    selectAll.disabled = state.busy || eligible.length === 0;
+    const selectableCap = Math.min(eligible.length, MAX_BULK_SELECTION);
+    selectAll.checked = eligible.length > 0 && (eligible.every(item => selected.has(item.id)) || selected.size >= selectableCap && selectableCap === MAX_BULK_SELECTION);
+    selectAll.indeterminate = !selectAll.checked && eligible.some(item => selected.has(item.id));
+    for (const control of bar.querySelectorAll("input, button")) control.disabled = state.busy;
+}
+
 function updateControls() {
     const batch = state.batch?.batch;
     const imports = state.batch?.imports ?? [];
@@ -82,7 +109,9 @@ function updateControls() {
     button.textContent = batch?.status === "FAILED" ? "重跑对账" : "执行对账";
     for (const control of document.querySelectorAll(
         "#date-form input, #date-form button, #filters select, #filters input, #filters button,"
-        + " #signout, .nav-button, #refresh-history, #refresh-inbox, #more-cases, #more-history, #more-inbox, .link-button"
+        + " #inbox-filters select, #inbox-filters input, #inbox-filters button,"
+        + " #history-status-filter, #signout, .nav-button, #refresh-history, #refresh-inbox,"
+        + " #more-cases, #more-history, #more-inbox, .link-button, .summary-chip, .row-checkbox"
     )) control.disabled = state.busy;
     $("export").disabled = state.busy || batch?.status !== "SUCCEEDED";
     for (const id of ["internal-form", "channel-form"]) {
@@ -91,6 +120,8 @@ function updateControls() {
         for (const control of uploads.querySelectorAll("input, button")) control.disabled = state.busy;
     }
     for (const id of ["submit-case", "review-case", "return-case"]) $(id).disabled = state.busy;
+    updateBulkBar("workspace");
+    updateBulkBar("inbox");
 }
 
 async function operate(task, errorTarget = "notification") {
@@ -118,6 +149,7 @@ function signOut() {
     state.request = null;
     state.session = null;
     state.batch = null;
+    state.summary = null;
     state.detail = null;
     state.cases = [];
     state.inbox = [];
@@ -125,6 +157,10 @@ function signOut() {
     state.caseCursor = null;
     state.inboxCursor = null;
     state.historyCursor = null;
+    state.selectedWorkspaceIds.clear();
+    state.selectedInboxIds.clear();
+    $("inbox-badge").hidden = true;
+    $("inbox-badge").textContent = "";
     $("login-form").elements.password.value = "";
     if ($("case-dialog").open) $("case-dialog").close();
     $("console").hidden = true;
@@ -141,6 +177,74 @@ function showView(name) {
         if (view === name) tab.setAttribute("aria-current", "page");
         else tab.removeAttribute("aria-current");
     }
+}
+
+async function refreshInboxBadge() {
+    if (!state.session) return;
+    try {
+        const result = await state.request("/api/discrepancies/inbox/count");
+        const badge = $("inbox-badge");
+        badge.textContent = result.count > 99 ? "99+" : String(result.count);
+        badge.hidden = result.count === 0;
+    } catch {
+        // Badge refresh is non-blocking.
+    }
+}
+
+function renderSummary() {
+    const strip = $("summary-strip");
+    const badge = $("batch-resolved-badge");
+    const summary = state.summary;
+    if (!summary || state.batch?.batch?.status !== "SUCCEEDED") {
+        strip.hidden = true;
+        badge.hidden = true;
+        return;
+    }
+    badge.hidden = !summary.resolved;
+    strip.hidden = false;
+
+    const chips = [
+        ["", "全部 " + summary.totalCount],
+        ["OPEN", "待处理 " + summary.openCount],
+        ["IN_REVIEW", "待复核 " + summary.inReviewCount],
+        ["CLOSED", "已关闭 " + summary.closedCount]
+    ];
+    const currentStatus = state.filters.get("status") ?? "";
+    $("summary-counts").replaceChildren(...chips.map(([statusValue, label]) => {
+        const button = element("button", label, "summary-chip" + (currentStatus === statusValue ? " active" : ""));
+        button.type = "button";
+        button.addEventListener("click", () => operate(async () => {
+            $("filters").elements.status.value = statusValue;
+            if (statusValue) state.filters.set("status", statusValue);
+            else state.filters.delete("status");
+            await loadCases();
+            renderSummary();
+        }));
+        return button;
+    }));
+
+    const exposures = summary.currencies ?? [];
+    const exposureList = $("exposure-list");
+    if (exposures.length === 0) {
+        exposureList.replaceChildren(element("span", "无差错资金敞口", "exposure-empty"));
+    } else {
+        exposureList.replaceChildren(...exposures.map(item => {
+            const sign = !item.netDifferenceText.startsWith("-") && item.netDifferenceText !== "0.00" ? "+" : "";
+            return element("span",
+                item.currency + " 内部 " + item.internalTotalText + " / 渠道 " + item.channelTotalText
+                + " / 净差 " + sign + item.netDifferenceText,
+                "exposure-item");
+        }));
+    }
+}
+
+async function loadSummary() {
+    if (state.batch?.batch?.status === "SUCCEEDED") {
+        state.summary = await state.request(datePath() + "/discrepancies/summary");
+    } else {
+        state.summary = null;
+    }
+    renderSummary();
 }
 
 function renderBatch() {
@@ -173,10 +277,13 @@ function renderBatch() {
 
 async function loadBatch() {
     state.batch = null;
+    state.summary = null;
     state.cases = [];
     state.caseCursor = null;
+    state.selectedWorkspaceIds.clear();
     renderBatch();
-    $("case-rows").replaceChildren(emptyRow("正在查询批次与差错…", 5));
+    renderSummary();
+    $("case-rows").replaceChildren(emptyRow("正在查询批次与差错…", 6));
     $("case-count").textContent = "";
     $("more-cases").hidden = true;
     try {
@@ -186,9 +293,9 @@ async function loadBatch() {
             if (!(error instanceof RequestError && error.status === 404)) throw error;
         }
         renderBatch();
-        await loadCases();
+        await Promise.all([loadCases(), loadSummary()]);
     } catch (error) {
-        $("case-rows").replaceChildren(emptyRow("查询未完成，请重新查询批次。", 5));
+        $("case-rows").replaceChildren(emptyRow("查询未完成，请重新查询批次。", 6));
         throw error;
     }
 }
@@ -210,18 +317,48 @@ function caseLink(item) {
     return details;
 }
 
+function selectionBox(item, scope) {
+    const selected = scope === "workspace" ? state.selectedWorkspaceIds : state.selectedInboxIds;
+    const checkbox = element("input", null, "row-checkbox");
+    checkbox.type = "checkbox";
+    checkbox.setAttribute("aria-label", "选择差错 " + item.transactionId);
+    if (!isEligibleForRole(item)) {
+        checkbox.disabled = true;
+        checkbox.hidden = true;
+    } else {
+        checkbox.checked = selected.has(item.id);
+        checkbox.addEventListener("change", () => {
+            if (checkbox.checked) {
+                if (selected.size >= MAX_BULK_SELECTION) {
+                    checkbox.checked = false;
+                    message("notification", "单次批量处理最多选择 " + MAX_BULK_SELECTION + " 条差错。", true);
+                    return;
+                }
+                selected.add(item.id);
+            } else {
+                selected.delete(item.id);
+            }
+            updateBulkBar(scope);
+        });
+    }
+    return checkbox;
+}
+
 function renderCases() {
     const rows = state.cases.map(item => tableRow([
+        selectionBox(item, "workspace"),
         caseLink(item), kinds[item.kind], amount(item, "internal"), amount(item, "channel"),
         statusText(item.status, caseStatus[item.status])
     ]));
     const empty = state.batch?.batch.status === "SUCCEEDED" ? "当前筛选条件下没有差错。" : "批次完成对账后显示差错。";
-    $("case-rows").replaceChildren(...(rows.length ? rows : [emptyRow(empty, 5)]));
+    $("case-rows").replaceChildren(...(rows.length ? rows : [emptyRow(empty, 6)]));
     $("case-count").textContent = "已显示 " + rows.length + " 条";
     $("more-cases").hidden = state.caseCursor == null;
+    updateBulkBar("workspace");
 }
 
 async function loadCases(append = false) {
+    if (!append) state.selectedWorkspaceIds.clear();
     if (state.batch?.batch.status === "SUCCEEDED") {
         const query = new URLSearchParams(state.filters);
         query.set("limit", "15");
@@ -239,14 +376,16 @@ async function loadCases(append = false) {
 async function loadInbox(append = false) {
     const waiting = isOperator() ? "待处理" : "待复核";
     $("inbox-context").textContent = waiting + "差错按业务日期从早到晚排列。";
-    const query = new URLSearchParams({ limit: "25" });
+    const query = new URLSearchParams(state.inboxFilters);
+    query.set("limit", "25");
     if (append) {
         query.set("afterDate", state.inboxCursor.businessDate);
         query.set("afterId", state.inboxCursor.id);
     } else {
         state.inbox = [];
         state.inboxCursor = null;
-        $("inbox-rows").replaceChildren(emptyRow("正在查询待办…", 5));
+        state.selectedInboxIds.clear();
+        $("inbox-rows").replaceChildren(emptyRow("正在查询待办…", 6));
         $("inbox-count").textContent = "";
         $("more-inbox").hidden = true;
     }
@@ -255,15 +394,17 @@ async function loadInbox(append = false) {
         state.inbox = append ? state.inbox.concat(page.items) : page.items;
         state.inboxCursor = page.nextCursor;
     } catch (error) {
-        if (!append) $("inbox-rows").replaceChildren(emptyRow("查询未完成，可刷新待办重试。", 5));
+        if (!append) $("inbox-rows").replaceChildren(emptyRow("查询未完成，可刷新待办重试。", 6));
         throw error;
     }
     const rows = state.inbox.map(item => tableRow([
+        selectionBox(item, "inbox"),
         item.businessDate, caseLink(item), kinds[item.kind], amount(item, "internal"), amount(item, "channel")
     ]));
-    $("inbox-rows").replaceChildren(...(rows.length ? rows : [emptyRow("暂无" + waiting + "差错。", 5)]));
+    $("inbox-rows").replaceChildren(...(rows.length ? rows : [emptyRow("暂无" + waiting + "差错。", 6)]));
     $("inbox-count").textContent = "已显示 " + rows.length + " 条";
     $("more-inbox").hidden = state.inboxCursor == null;
+    updateBulkBar("inbox");
 }
 
 function renderHistory() {
@@ -279,6 +420,7 @@ function renderHistory() {
 
 async function loadHistory(append = false) {
     const query = new URLSearchParams({ limit: "15" });
+    if (state.historyStatus) query.set("status", state.historyStatus);
     if (append) query.set("before", state.historyCursor);
     const page = await state.request("/api/batches?" + query);
     state.history = append ? state.history.concat(page.items) : page.items;
@@ -358,6 +500,82 @@ function registerUpload(id, source) {
     });
 }
 
+function registerBulkControls(scope) {
+    const selected = () => (scope === "workspace" ? state.selectedWorkspaceIds : state.selectedInboxIds);
+    const items = () => (scope === "workspace" ? state.cases : state.inbox);
+    const bar = $(scope + "-bulk-bar");
+    const selectAll = $(scope + "-select-all");
+
+    selectAll.addEventListener("change", () => {
+        const set = selected();
+        const eligible = items().filter(isEligibleForRole);
+        let truncated = false;
+        if (selectAll.checked) {
+            for (const item of eligible) {
+                if (set.size >= MAX_BULK_SELECTION) {
+                    truncated = true;
+                    break;
+                }
+                set.add(item.id);
+            }
+        } else {
+            for (const item of eligible) set.delete(item.id);
+        }
+        const rows = $(scope === "workspace" ? "case-rows" : "inbox-rows");
+        const checkboxes = rows.querySelectorAll(".row-checkbox:not(:disabled)");
+        let index = 0;
+        for (const item of eligible) {
+            if (checkboxes[index]) checkboxes[index].checked = set.has(item.id);
+            index++;
+        }
+        if (truncated) {
+            message("notification", "单次批量处理上限为 " + MAX_BULK_SELECTION + " 条，已自动选中前 " + MAX_BULK_SELECTION + " 条可操作差错。");
+        }
+        updateBulkBar(scope);
+    });
+
+    $(scope + "-bulk-clear").addEventListener("click", () => {
+        selected().clear();
+        bar.reset();
+        const rows = $(scope === "workspace" ? "case-rows" : "inbox-rows");
+        for (const checkbox of rows.querySelectorAll(".row-checkbox")) checkbox.checked = false;
+        updateBulkBar(scope);
+    });
+
+    bar.addEventListener("submit", event => {
+        event.preventDefault();
+        const action = event.submitter?.value;
+        if (!action) return;
+        const ids = Array.from(selected());
+        const note = bar.elements.note.value.trim();
+        if (!ids.length) return;
+        if (ids.length > MAX_BULK_SELECTION) {
+            message("notification", "单次批量处理最多支持 " + MAX_BULK_SELECTION + " 条差错，当前已选 " + ids.length + " 条，请减少选择后重试。", true);
+            return;
+        }
+        if (!note) {
+            message("notification", "请填写统一处理说明。", true);
+            return;
+        }
+        operate(async () => {
+            const result = await state.request("/api/discrepancies/bulk/" + action, {
+                method: "POST",
+                body: { ids, note }
+            });
+            bar.reset();
+            selected().clear();
+            if (scope === "inbox") {
+                await loadInbox();
+            } else {
+                await Promise.all([loadCases(), loadSummary()]);
+            }
+            await refreshInboxBadge();
+            const label = action === "submit" ? "批量提交复核" : action === "review" ? "批量复核关闭" : "批量退回经办";
+            message("notification", label + "成功，共处理 " + result.processedCount + " 条差错。");
+        });
+    });
+}
+
 async function enterConsole(session) {
     state.request = request;
     state.session = session;
@@ -366,7 +584,7 @@ async function enterConsole(session) {
     $("login").hidden = true;
     $("console").hidden = false;
     try {
-        await selectDate(state.date);
+        await Promise.all([selectDate(state.date), refreshInboxBadge()]);
     } catch (error) {
         message("notification", "工作台加载失败，请重新查询批次。", true);
     }
@@ -397,14 +615,20 @@ $("signout").addEventListener("click", () => operate(async () => {
 $("workspace-tab").addEventListener("click", () => { if (!state.busy) showView("workspace"); });
 $("inbox-tab").addEventListener("click", () => operate(async () => {
     showView("inbox");
-    await loadInbox();
+    await Promise.all([loadInbox(), refreshInboxBadge()]);
 }));
 $("history-tab").addEventListener("click", () => operate(async () => {
     showView("history");
     await loadHistory();
 }));
 $("refresh-history").addEventListener("click", () => operate(() => loadHistory()));
-$("refresh-inbox").addEventListener("click", () => operate(() => loadInbox()));
+$("history-status-filter").addEventListener("change", event => {
+    state.historyStatus = event.currentTarget.value;
+    operate(() => loadHistory());
+});
+$("refresh-inbox").addEventListener("click", () => operate(async () => {
+    await Promise.all([loadInbox(), refreshInboxBadge()]);
+}));
 $("more-inbox").addEventListener("click", () => operate(() => loadInbox(true)));
 $("more-history").addEventListener("click", () => operate(() => loadHistory(true)));
 $("more-cases").addEventListener("click", () => operate(() => loadCases(true)));
@@ -416,10 +640,12 @@ $("date-form").addEventListener("submit", event => {
 
 registerUpload("internal-form", "INTERNAL");
 registerUpload("channel-form", "CHANNEL");
+registerBulkControls("workspace");
+registerBulkControls("inbox");
 
 $("run").addEventListener("click", () => operate(async () => {
     const batch = await state.request(datePath() + "/run", { method: "POST" });
-    await loadBatch();
+    await Promise.all([loadBatch(), refreshInboxBadge()]);
     if (batch.status === "FAILED") message("notification", "对账失败，差错写入已回滚。可重新执行。", true);
     else message("notification", "对账完成，共发现 " + batch.differenceCount + " 条差错。");
 }));
@@ -433,6 +659,7 @@ $("filters").addEventListener("submit", event => {
             if (value.trim()) state.filters.set(name, value.trim());
         }
         await loadCases();
+        renderSummary();
     });
 });
 $("filters").addEventListener("reset", () => {
@@ -440,6 +667,25 @@ $("filters").addEventListener("reset", () => {
     operate(async () => {
         state.filters = new URLSearchParams();
         await loadCases();
+        renderSummary();
+    });
+});
+$("inbox-filters").addEventListener("submit", event => {
+    event.preventDefault();
+    const filters = new FormData(event.currentTarget);
+    operate(async () => {
+        state.inboxFilters = new URLSearchParams();
+        for (const [name, value] of filters) {
+            if (value.trim()) state.inboxFilters.set(name, value.trim());
+        }
+        await loadInbox();
+    });
+});
+$("inbox-filters").addEventListener("reset", () => {
+    if (state.busy) return;
+    operate(async () => {
+        state.inboxFilters = new URLSearchParams();
+        await loadInbox();
     });
 });
 $("export").addEventListener("click", () => operate(async () => {
@@ -466,8 +712,11 @@ $("case-form").addEventListener("submit", event => {
             { method: "POST", body: { note } });
         form.reset();
         renderCase();
-        if (state.view === "inbox") await loadInbox();
-        else await loadCases();
+        if (state.view === "inbox") {
+            await Promise.all([loadInbox(), refreshInboxBadge()]);
+        } else {
+            await Promise.all([loadCases(), loadSummary(), refreshInboxBadge()]);
+        }
     }, "case-error");
 });
 $("case-dialog").addEventListener("close", event => {

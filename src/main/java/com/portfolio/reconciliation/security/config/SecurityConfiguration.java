@@ -29,10 +29,14 @@ class SecurityConfiguration {
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/csrf", "/actuator/health/liveness",
                                 "/actuator/health/readiness").permitAll()
+                        .requestMatchers(HttpMethod.HEAD, "/actuator/health/liveness",
+                                "/actuator/health/readiness").permitAll()
                         .requestMatchers(HttpMethod.GET, "/", "/index.html", "/assets/**", "/samples/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/login").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/discrepancies/*/review",
-                                "/api/discrepancies/*/return").hasRole("REVIEWER")
+                                "/api/discrepancies/*/return",
+                                "/api/discrepancies/bulk/review",
+                                "/api/discrepancies/bulk/return").hasRole("REVIEWER")
                         .requestMatchers(HttpMethod.POST, "/api/**").hasRole("OPERATOR")
                         .requestMatchers(HttpMethod.GET, "/api/**").hasAnyRole("OPERATOR", "REVIEWER")
                         .anyRequest().denyAll())
