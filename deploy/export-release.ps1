@@ -52,7 +52,7 @@ try {
     foreach ($file in @(
         'deploy/README.md', 'deploy/LAUNCH_CHECKLIST.md', 'deploy/compose.yaml',
         'deploy/db.ps1', 'deploy/db.sh', 'deploy/preflight.sh',
-        'deploy/mysql/init-accounts.sh', 'deploy/mysql/apply-runtime-grants.sh', 'deploy/nginx/default.conf'
+        'deploy/mysql/provision-accounts.sh', 'deploy/mysql/apply-runtime-grants.sh', 'deploy/nginx/default.conf'
     )) {
         $target = Join-Path $staging $file
         New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null

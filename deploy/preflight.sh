@@ -1,7 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SECRETS_DIR="${RECON_SECRETS_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/secrets}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SECRETS_DIR="${RECON_SECRETS_DIR:-${SCRIPT_DIR}/secrets}"
+if [[ "${SECRETS_DIR}" != /* ]]; then
+    SECRETS_DIR="${PWD}/${SECRETS_DIR}"
+fi
+export RECON_SECRETS_DIR="${SECRETS_DIR}"
+
+COMPOSE_ARGS=(compose)
+if [ "$#" -eq 2 ] && [ "$1" = "--env-file" ]; then
+    COMPOSE_ARGS+=(--env-file "$2")
+elif [ "$#" -ne 0 ]; then
+    echo "Usage: $0 [--env-file <file>]" >&2
+    exit 2
+fi
+COMPOSE_ARGS+=(-p "${COMPOSE_PROJECT_NAME:-bank-reconciliation-release}" -f "${SCRIPT_DIR}/compose.yaml")
 ERRORS=0
 
 fail() {
@@ -51,6 +65,23 @@ check_restricted_dir_mode() {
         fail "Secrets directory ${path} has overly permissive mode ${mode} (expected 700 or 750 with no world access)"
     else
         pass "Secrets directory permissions are restricted (mode ${mode})"
+    fi
+}
+
+check_mounted_files() {
+    local service="$1"
+    shift
+    if docker "${COMPOSE_ARGS[@]}" run --rm --no-deps --pull never -T --entrypoint sh "${service}" -ec '
+        for file do
+            if [ ! -f "/run/secrets/$file" ] || [ ! -r "/run/secrets/$file" ]; then
+                printf "Cannot read mounted secret %s as UID %s\n" "$file" "$(id -u)" >&2
+                exit 1
+            fi
+        done
+    ' sh "$@" </dev/null; then
+        pass "${service} can read its mounted files"
+    else
+        fail "Could not read the required mounts in ${service}. Verify file ownership and load the release images."
     fi
 }
 
@@ -143,6 +174,15 @@ else
             warn "openssl is not installed; skipped TLS certificate verification"
         fi
     fi
+fi
+
+if [ "${ERRORS}" -eq 0 ]; then
+    check_mounted_files db mysql-root
+    check_mounted_files db-accounts mysql-root mysql-app mysql-migrator
+    check_mounted_files migrate mysql-migrator
+    check_mounted_files db-permissions mysql-root
+    check_mounted_files app accounts spring.datasource.password
+    check_mounted_files proxy tls-cert tls-key
 fi
 
 if [ "${ERRORS}" -gt 0 ]; then

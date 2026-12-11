@@ -4,11 +4,12 @@
 
 ## 1. 上线前预检
 
-1. 确认目标机已准备受限凭据目录（默认 `deploy/secrets` 或 `RECON_SECRETS_DIR`），目录权限设为 `700`（或非组写 `750`），所有敏感文件严禁全局可读或组可写；因应用与迁移容器以 `UID 10001:10001` 运行，`accounts`、`mysql-app`、`mysql-migrator` 须设为 `chown 10001:10001` + `chmod 400/600`（或 `chown root:10001` + `chmod 440/640`）。
-2. 执行预检脚本，全部检查项必须 `PASS`：
+1. 准备受限凭据目录并构建或导入发布镜像。默认目录为 `deploy/secrets`，也可通过 `RECON_SECRETS_DIR` 指定宿主绝对路径。目录权限设为 `700` 或 `750`。常规 Linux 环境可将 `accounts`、`mysql-app`、`mysql-migrator` 设为 `10001:10001` 和 `600`，将 `mysql-root` 与 TLS 私钥设为 `root:root` 和 `600`。
+2. 以能读取目标凭据的部署管理员身份执行预检。脚本会使用各服务的发布镜像、容器身份和实际挂载路径验证可读性：
    ```bash
    bash deploy/preflight.sh
    ```
+   使用离线发布包时加上 `--env-file release.env`。
 3. 升级已有环境前，先执行一次逻辑一致性备份并核对 `.sha256` 校验文件（脚本默认生成 `600` 权限备份文件）：
    ```bash
    bash deploy/db.sh backup "deploy/backups/pre-release-$(date +%Y%m%d-%H%M%S).sql"
@@ -21,14 +22,14 @@
    ```bash
    docker compose -p bank-reconciliation-release -f deploy/compose.yaml stop proxy app
    ```
-2. 按依赖顺序启动数据库、Flyway 迁移、表级最小权限收紧、应用与 HTTPS 入口：
+2. 按依赖顺序启动数据库、创建缺失的数据库账号、执行 Flyway 迁移和表级授权，再启动应用与 HTTPS 入口：
    ```bash
    docker compose -p bank-reconciliation-release -f deploy/compose.yaml up -d --no-build --wait
    ```
 3. 检查容器状态与启动日志：
    ```bash
    docker compose -p bank-reconciliation-release -f deploy/compose.yaml ps -a
-   docker compose -p bank-reconciliation-release -f deploy/compose.yaml logs --tail 100 migrate db-permissions app proxy
+   docker compose -p bank-reconciliation-release -f deploy/compose.yaml logs --tail 100 db-accounts migrate db-permissions app proxy
    ```
 
 ## 3. 上线后冒烟验收
