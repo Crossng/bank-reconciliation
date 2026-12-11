@@ -128,7 +128,7 @@ async function loginAs(page, role, password) {
 }
 
 async function selectDate(page, date) {
-    await page.getByLabel("业务日期").fill(date);
+    await page.getByLabel("业务日期", { exact: true }).fill(date);
     await page.getByRole("button", { name: "查询批次" }).click();
     await page.waitForFunction(() => !document.querySelector("#date-form input").disabled);
 }

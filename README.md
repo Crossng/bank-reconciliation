@@ -98,17 +98,22 @@ mvn spring-boot:run
 | `POST /api/login` | 登录前 | 提交表单字段 `username` 和 `password`，成功后建立会话 |
 | `POST /api/logout` | 两种角色 | 结束当前会话 |
 | `GET /api/session` | 两种角色 | 查看当前身份和角色 |
-| `GET /api/batches` | 两种角色 | 业务日倒序查询历史，可传 `before`、`limit` |
+| `GET /api/batches` | 两种角色 | 业务日倒序查询历史，可传 `before`、`status`、`limit` |
 | `POST /api/batches/{date}/imports/{source}` | 经办 | Multipart 字段 `file`。首次 201，内容相同 200，内容冲突 409 |
 | `GET /api/batches/{date}` | 两种角色 | 查看批次状态和两个来源的导入记录 |
 | `POST /api/batches/{date}/run` | 经办 | 两账齐备后执行或重跑。检查响应的 `status`。成功的批次返回原结果 |
 | `GET /api/batches/{date}/discrepancies` | 两种角色 | 按 ID 分页，支持 `afterId`、`limit`、`kind`、`status`、`transactionId` |
+| `GET /api/batches/{date}/discrepancies/summary` | 两种角色 | 批次差错状态与类型统计、是否全部结案及多币种精确资金敞口 |
 | `GET /api/batches/{date}/discrepancies/export` | 两种角色 | 导出当前筛选条件的完整 CSV，支持 `kind`、`status`、`transactionId` |
-| `GET /api/discrepancies/inbox` | 两种角色 | 经办员查待处理，复核员查待复核。按业务日期和差错 ID 升序，翻页传 `nextCursor.businessDate`、`nextCursor.id` 对应的 `afterDate`、`afterId` |
+| `GET /api/discrepancies/inbox` | 两种角色 | 经办员查待处理，复核员查待复核。支持 `businessDate`、`kind`、`transactionId` 筛选及游标翻页 |
+| `GET /api/discrepancies/inbox/count` | 两种角色 | 查询当前角色的待办差错总数 |
 | `GET /api/discrepancies/{id}` | 两种角色 | 查看差错详情与审计事件 |
 | `POST /api/discrepancies/{id}/submit` | 经办 | 提交 `{"note":"处理说明"}`，从 OPEN 转到 IN_REVIEW |
 | `POST /api/discrepancies/{id}/review` | 复核 | 提交 `{"note":"复核说明"}`，从 IN_REVIEW 转到 CLOSED |
 | `POST /api/discrepancies/{id}/return` | 复核 | 提交 `{"note":"退回理由"}`，从 IN_REVIEW 转回 OPEN |
+| `POST /api/discrepancies/bulk/submit` | 经办 | 批量提交 `{"ids":[...],"note":"..."}`（单次 1~100 条，原子事务，按 ID 升序加锁防死锁） |
+| `POST /api/discrepancies/bulk/review` | 复核 | 批量复核关闭 `{"ids":[...],"note":"..."}`（单次 1~100 条，原子事务，逐条校验四眼复核） |
+| `POST /api/discrepancies/bulk/return` | 复核 | 批量退回经办 `{"ids":[...],"note":"..."}`（单次 1~100 条，原子事务） |
 
 日期格式为 `YYYY-MM-DD`，来源为 `INTERNAL` 或 `CHANNEL`。CSV 是 UTF-8，表头为 `transaction_id,amount,currency`。单文件上限 2 MB 或 20,000 条数据。交易号区分大小写，每个来源内必须唯一。金额非负，最多 17 位整数和 2 位小数，币种为 3 个大写字母。无交易的来源可上传只有表头的文件。本项目按两位小数处理模拟数据。
 
@@ -120,7 +125,9 @@ mvn spring-boot:run
 - **失败重跑**：批次行锁串行化同一业务日的导入和对账。批次只读已提交的两份账单，用关联查询生成差错。差错写入与成功标记放在同一个事务保存点内。数据库语句失败时回滚该段写入，再记录 FAILED。若服务在事务提交前中断，MySQL 回滚整个未提交事务，可以再次调用 run。已成功的批次再次执行时返回原结果，保留差错处理历史。
 - **差错留痕**：状态变更与审计写入使用同一个数据库事务。行锁保护并发状态迁移，角色由登录身份决定。审计记录保存原状态、目标状态、操作人、备注和时间。
 - **跨日期待办**：角色由登录信息确定，待办读取差错的当前状态。提交、退回和关闭后，下次查询会看到状态变化。队列按业务日期和差错 ID 排序，使用组合索引和游标翻页。同一业务日内按 ID 排序；处理过程中产生的新待办可以通过刷新回到首屏查看。
-- **项目范围**：单渠道、按日手动触发，差错关闭只更新业务工单状态。内网部署使用 HTTPS 和按人员配置的账号。
+- **批量原子处理**：批量提交、复核与退回在单事务内按差错 ID 升序加行锁（防并发死锁），逐条执行状态和四眼复核校验并写入审计，任一条失败整批回滚。
+- **全链路追踪与安全审计**：Nginx 透传 `X-Request-ID` 至应用 MDC 结构化日志与响应头，登录成功/失败与登出事件均记录脱敏安全审计日志。
+- **项目范围**：单渠道、按日手动触发，差错关闭只更新业务工单状态。内网部署使用 HTTPS、安全响应头和按人员配置的账号，配套 `deploy/preflight.sh`、`deploy/db.sh` 与 `deploy/LAUNCH_CHECKLIST.md`。
 
 ## 验证
 

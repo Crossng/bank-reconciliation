@@ -36,7 +36,7 @@
                 <div class="brand"><span class="brand-mark" aria-hidden="true"></span>交易对账平台</div>
                 <nav aria-label="工作台导航">
                     <button type="button" class="nav-button selected" id="workspace-tab" aria-current="page">对账工作台</button>
-                    <button type="button" class="nav-button" id="inbox-tab">待办差错</button>
+                    <button type="button" class="nav-button" id="inbox-tab" aria-label="待办差错">待办差错<span id="inbox-badge" class="nav-badge" aria-hidden="true" hidden></span></button>
                     <button type="button" class="nav-button" id="history-tab">批次历史</button>
                 </nav>
                 <div class="account">
@@ -98,6 +98,11 @@
                 <section class="sheet" aria-labelledby="cases-heading">
                     <div class="sheet-header ledger-title">
                         <h2 id="cases-heading">差错明细</h2>
+                        <span id="batch-resolved-badge" class="resolved-badge" hidden>已全部结案</span>
+                    </div>
+                    <div id="summary-strip" class="summary-strip" hidden>
+                        <div class="summary-counts" id="summary-counts" aria-label="差错状态汇总"></div>
+                        <div class="exposure-list" id="exposure-list" aria-label="多币种敞口汇总"></div>
                     </div>
                     <form class="table-toolbar" id="filters">
                         <label>状态
@@ -113,10 +118,23 @@
                         </div>
                         <button type="button" class="button secondary toolbar-export" id="export" disabled>导出 CSV</button>
                     </form>
+                    <form id="workspace-bulk-bar" class="bulk-bar" hidden>
+                        <span id="workspace-bulk-count" class="bulk-count"></span>
+                        <input name="note" placeholder="输入统一处理说明（最多 500 字）" maxlength="500" required>
+                        <div class="bulk-actions">
+                            <button type="submit" name="action" value="submit" class="button primary" id="workspace-bulk-submit">批量提交复核</button>
+                            <button type="submit" name="action" value="review" class="button primary" id="workspace-bulk-review">批量复核关闭</button>
+                            <button type="submit" name="action" value="return" class="button secondary" id="workspace-bulk-return">批量退回经办</button>
+                            <button type="button" class="button plain" id="workspace-bulk-clear">取消</button>
+                        </div>
+                    </form>
                     <div class="table-scroll" tabindex="0" role="region" aria-label="差错明细表">
                         <table class="ledger">
                             <thead>
-                                <tr><th scope="col">交易号</th><th scope="col">差错类型</th><th scope="col">内部金额</th><th scope="col">渠道金额</th><th scope="col">处理状态</th></tr>
+                                <tr>
+                                    <th scope="col" class="select-col"><input type="checkbox" id="workspace-select-all" aria-label="全选本页可操作差错"></th>
+                                    <th scope="col">交易号</th><th scope="col">差错类型</th><th scope="col">内部金额</th><th scope="col">渠道金额</th><th scope="col">处理状态</th>
+                                </tr>
                             </thead>
                             <tbody id="case-rows"></tbody>
                         </table>
@@ -137,10 +155,38 @@
                     <button type="button" id="refresh-inbox" class="button secondary">刷新待办</button>
                 </header>
                 <section class="sheet" aria-label="待办列表">
+                    <form class="table-toolbar" id="inbox-filters">
+                        <label>对账日
+                            <input name="businessDate" type="date" min="1000-01-01" max="9999-12-31">
+                        </label>
+                        <label>按差错类型
+                            <select name="kind"><option value="">全部类型</option><option value="INTERNAL_ONLY">内部单边</option><option value="CHANNEL_ONLY">渠道单边</option><option value="AMOUNT_MISMATCH">金额不符</option><option value="CURRENCY_MISMATCH">币种不符</option></select>
+                        </label>
+                        <label>按交易号
+                            <input name="transactionId" placeholder="输入完整交易号" maxlength="64" pattern="[A-Za-z0-9_\-]{1,64}">
+                        </label>
+                        <div class="filter-actions">
+                            <button type="submit" class="button secondary">筛选待办</button>
+                            <button type="reset" class="button plain">清除筛选</button>
+                        </div>
+                    </form>
+                    <form id="inbox-bulk-bar" class="bulk-bar" hidden>
+                        <span id="inbox-bulk-count" class="bulk-count"></span>
+                        <input name="note" placeholder="输入统一处理说明（最多 500 字）" maxlength="500" required>
+                        <div class="bulk-actions">
+                            <button type="submit" name="action" value="submit" class="button primary" id="inbox-bulk-submit">批量提交复核</button>
+                            <button type="submit" name="action" value="review" class="button primary" id="inbox-bulk-review">批量复核关闭</button>
+                            <button type="submit" name="action" value="return" class="button secondary" id="inbox-bulk-return">批量退回经办</button>
+                            <button type="button" class="button plain" id="inbox-bulk-clear">取消</button>
+                        </div>
+                    </form>
                     <div class="table-scroll" tabindex="0" role="region" aria-label="待办差错表">
                         <table class="inbox-table">
                             <thead>
-                                <tr><th scope="col">业务日期</th><th scope="col">交易号</th><th scope="col">差错类型</th><th scope="col">内部金额</th><th scope="col">渠道金额</th></tr>
+                                <tr>
+                                    <th scope="col" class="select-col"><input type="checkbox" id="inbox-select-all" aria-label="全选本页待办差错"></th>
+                                    <th scope="col">业务日期</th><th scope="col">交易号</th><th scope="col">差错类型</th><th scope="col">内部金额</th><th scope="col">渠道金额</th>
+                                </tr>
                             </thead>
                             <tbody id="inbox-rows"></tbody>
                         </table>
@@ -155,7 +201,17 @@
             <section id="history" aria-labelledby="history-heading" hidden>
                 <header class="page-header">
                     <h1 id="history-heading">批次历史</h1>
-                    <button type="button" id="refresh-history" class="button secondary">刷新历史</button>
+                    <div class="history-controls">
+                        <label class="inline-label">批次状态
+                            <select id="history-status-filter">
+                                <option value="">全部状态</option>
+                                <option value="WAITING">待对账</option>
+                                <option value="FAILED">执行失败</option>
+                                <option value="SUCCEEDED">已完成</option>
+                            </select>
+                        </label>
+                        <button type="button" id="refresh-history" class="button secondary">刷新历史</button>
+                    </div>
                 </header>
                 <section class="sheet history-sheet" aria-label="历史批次">
                     <div class="table-scroll" tabindex="0" role="region" aria-label="批次历史表">

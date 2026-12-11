@@ -8,6 +8,10 @@ const errorMessages = {
     INVALID_TRANSITION: "差错状态已变化，请刷新详情后再操作。",
     SELF_REVIEW_DENIED: "提交人不能复核自己的差错。",
     DISCREPANCY_NOT_FOUND: "这条差错已无法访问。",
+    INVALID_DATE: "请输入 1000 至 9999 年之间的有效业务日期。",
+    INVALID_BULK_IDS: "请选择 1 至 100 条有效差错记录。",
+    INVALID_INPUT: "请检查填写的参数和内容格式。",
+    FILE_TOO_LARGE: "CSV 文件大小不能超过 2 MB。",
     DATABASE_UNAVAILABLE: serviceUnavailable
 };
 
@@ -50,6 +54,7 @@ function fallback(status) {
     if (status === 403) return "操作被拒绝，请核对角色权限后重试。";
     if (status === 400) return "请检查填写的内容。";
     if (status === 404) return "找不到所选记录。";
+    if (status === 413) return "CSV 文件大小不能超过 2 MB。";
     if (status === 429) return "登录请求过于频繁，请稍后再试。";
     if (status === 502 || status === 503 || status === 504) return serviceUnavailable;
     return "请求失败（" + status + "），请稍后重试。";

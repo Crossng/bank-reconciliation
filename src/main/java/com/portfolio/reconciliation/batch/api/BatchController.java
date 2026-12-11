@@ -3,8 +3,7 @@ package com.portfolio.reconciliation.batch.api;
 import com.portfolio.reconciliation.batch.application.BatchService;
 import com.portfolio.reconciliation.batch.domain.Batch;
 import com.portfolio.reconciliation.batch.domain.StatementSource;
-import com.portfolio.reconciliation.shared.domain.BusinessException;
-import com.portfolio.reconciliation.shared.domain.BusinessException.Type;
+import com.portfolio.reconciliation.shared.domain.BusinessDates;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import java.io.IOException;
@@ -36,8 +35,9 @@ class BatchController {
     @GetMapping
     BatchService.BatchHistory history(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate before,
+            @RequestParam(required = false) Batch.Status status,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int limit) {
-        return service.history(before, limit);
+        return service.history(before, status, limit);
     }
 
     @PostMapping(path = "/{date}/imports/{source}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -45,9 +45,7 @@ class BatchController {
             @PathVariable @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
             @PathVariable StatementSource source, @RequestPart("file") MultipartFile file, Principal principal)
             throws IOException {
-        if (date.getYear() < 1000 || date.getYear() > 9999) {
-            throw new BusinessException(Type.INVALID_INPUT, "INVALID_DATE", "Year must be between 1000 and 9999");
-        }
+        BusinessDates.requireValid(date);
         try (var input = file.getInputStream()) {
             var result = service.importStatement(date, source, input, principal.getName());
             return ResponseEntity.status(result.duplicate() ? HttpStatus.OK : HttpStatus.CREATED).body(result);

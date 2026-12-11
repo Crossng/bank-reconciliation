@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.contains;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -63,6 +64,7 @@ class ReconciliationIT {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));
         mvc.perform(get("/actuator/health/readiness"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.status").value("UP"));
+        mvc.perform(head("/actuator/health/readiness")).andExpect(status().isOk());
     }
 
     @Test
@@ -339,6 +341,92 @@ class ReconciliationIT {
         mvc.perform(get("/api/session").header(HttpHeaders.AUTHORIZATION, REVIEWER))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.username").value("reviewer"))
                 .andExpect(jsonPath("$.role").value("REVIEWER"));
+    }
+
+    @Test
+    void summaryExposesStatusCountsAndExactMultiCurrencyExposure() throws Exception {
+        LocalDate date = newTestDate();
+        importBoth(date);
+        mvc.perform(authorized(post("/api/batches/{date}/run", date), OPERATOR)).andExpect(status().isOk());
+
+        mvc.perform(get("/api/batches/{date}/discrepancies/summary", date)
+                        .header(HttpHeaders.AUTHORIZATION, REVIEWER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalCount").value(4))
+                .andExpect(jsonPath("$.openCount").value(4))
+                .andExpect(jsonPath("$.inReviewCount").value(0))
+                .andExpect(jsonPath("$.closedCount").value(0))
+                .andExpect(jsonPath("$.resolved").value(false))
+                .andExpect(jsonPath("$.currencies.length()").value(2))
+                .andExpect(jsonPath("$.currencies[0].currency").value("CNY"))
+                .andExpect(jsonPath("$.currencies[0].internalTotalText").value("150.00"))
+                .andExpect(jsonPath("$.currencies[0].channelTotalText").value("119.99"))
+                .andExpect(jsonPath("$.currencies[0].netDifferenceText").value("30.01"))
+                .andExpect(jsonPath("$.currencies[1].currency").value("USD"))
+                .andExpect(jsonPath("$.currencies[1].internalTotalText").value("0.00"))
+                .andExpect(jsonPath("$.currencies[1].channelTotalText").value("60.00"))
+                .andExpect(jsonPath("$.currencies[1].netDifferenceText").value("-60.00"));
+    }
+
+    @Test
+    void bulkWorkflowIsAtomicAndSupportsFilteredInboxAndBatchStatusQuery() throws Exception {
+        LocalDate date = newTestDate();
+        importBoth(date);
+        mvc.perform(authorized(post("/api/batches/{date}/run", date), OPERATOR)).andExpect(status().isOk());
+        List<Long> ids = database.queryForList(
+                "SELECT id FROM discrepancy WHERE business_date = ? ORDER BY id", Long.class, date);
+        assertThat(ids).hasSize(4);
+
+        mvc.perform(get("/api/discrepancies/inbox/count").header(HttpHeaders.AUTHORIZATION, OPERATOR))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.count").isNumber());
+        mvc.perform(get("/api/discrepancies/inbox")
+                        .param("businessDate", date.toString())
+                        .param("kind", "AMOUNT_MISMATCH")
+                        .header(HttpHeaders.AUTHORIZATION, OPERATOR))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].transactionId").value("AMOUNT"));
+
+        String allIdsPayload = "{\"ids\":" + json.writeValueAsString(ids) + ",\"note\":\"Batch verified\"}";
+        mvc.perform(authorized(post("/api/discrepancies/bulk/submit")
+                        .contentType(MediaType.APPLICATION_JSON).content(allIdsPayload), OPERATOR))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.processedCount").value(4));
+
+        // Reviewer cannot bulk-review when one ID is invalid/already closed; transaction must remain atomic.
+        String firstTwoPayload = "{\"ids\":[" + ids.get(0) + "," + ids.get(1) + "],\"note\":\"Approved\"}";
+        mvc.perform(authorized(post("/api/discrepancies/bulk/review")
+                        .contentType(MediaType.APPLICATION_JSON).content(firstTwoPayload), REVIEWER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.processedCount").value(2));
+
+        String mixedPayload = "{\"ids\":[" + ids.get(2) + "," + ids.get(0) + "],\"note\":\"Should rollback\"}";
+        mvc.perform(authorized(post("/api/discrepancies/bulk/review")
+                        .contentType(MediaType.APPLICATION_JSON).content(mixedPayload), REVIEWER))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("INVALID_TRANSITION"));
+        // ids.get(2) must still be IN_REVIEW because the mixed bulk request rolled back atomically.
+        mvc.perform(get("/api/discrepancies/{id}", ids.get(2)).header(HttpHeaders.AUTHORIZATION, REVIEWER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.discrepancy.status").value("IN_REVIEW"));
+
+        String remainingPayload = "{\"ids\":[" + ids.get(2) + "," + ids.get(3) + "],\"note\":\"Approved\"}";
+        mvc.perform(authorized(post("/api/discrepancies/bulk/review")
+                        .contentType(MediaType.APPLICATION_JSON).content(remainingPayload), REVIEWER))
+                .andExpect(status().isOk());
+        mvc.perform(get("/api/batches/{date}/discrepancies/summary", date)
+                        .header(HttpHeaders.AUTHORIZATION, OPERATOR))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.resolved").value(true))
+                .andExpect(jsonPath("$.closedCount").value(4));
+
+        mvc.perform(get("/api/batches").param("status", "SUCCEEDED").param("before", date.plusDays(1).toString())
+                        .param("limit", "5").header(HttpHeaders.AUTHORIZATION, OPERATOR)
+                        .header("X-Request-ID", "it-req-001"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Request-ID", "it-req-001"))
+                .andExpect(jsonPath("$.items[0].businessDate").value(date.toString()));
     }
 
     private void importBoth(LocalDate date) throws Exception {

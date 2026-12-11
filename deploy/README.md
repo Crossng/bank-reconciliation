@@ -77,3 +77,18 @@ docker compose -p bank-reconciliation-recovery -f deploy/compose.yaml up -d --wa
 恢复库含版本记录。以匹配的发布镜像和独立 HTTPS 端口启动恢复应用，核对批次、差错状态和审计，再切换入口。恢复演练使用临时项目和临时端口。回退应用变更时配套使用旧版部署配置、已保存的镜像和兼容数据库版本。涉及数据库不兼容时，从发布前快照恢复到独立卷，保留原卷供核对。
 
 数据库备份使用 InnoDB 一致性逻辑快照，默认复制应用库及 Flyway 迁移记录。账号文件、数据库凭据与 TLS 证书通过部署机的凭据备份恢复。 [MySQL 备份命令说明](https://dev.mysql.com/doc/refman/8.4/en/mysqldump.html)
+
+## Linux 预检、备份恢复与上线手册
+
+面向 Linux 生产节点，仓库配套提供以下脚本与手册（与 PowerShell 脚本等价）：
+
+- 上线前一键预检（密钥权限、MySQL 密码策略、生产账号双角色校验、TLS 证书与私钥匹配及有效期）：
+  ```bash
+  bash deploy/preflight.sh
+  ```
+- 一致性逻辑备份（附带 `.sha256` 校验文件）与空库恢复：
+  ```bash
+  bash deploy/db.sh backup deploy/backups/reconciliation-before-release.sql
+  bash deploy/db.sh restore-empty deploy/backups/reconciliation-before-release.sql --project bank-reconciliation-recovery
+  ```
+- 完整上线检查清单、监控告警基线与应急回滚步骤见 [上线检查清单](LAUNCH_CHECKLIST.md)。

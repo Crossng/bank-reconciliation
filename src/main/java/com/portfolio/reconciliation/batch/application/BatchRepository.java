@@ -15,7 +15,7 @@ public interface BatchRepository {
 
     Batch lockBatch(LocalDate date);
 
-    List<Batch> history(LocalDate before, int limit);
+    List<Batch> history(LocalDate before, Batch.Status status, int limit);
 
     List<StatementImport> findImports(LocalDate date);
 

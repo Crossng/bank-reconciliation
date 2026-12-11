@@ -27,7 +27,10 @@
     <select id="history" resultType="com.portfolio.reconciliation.batch.domain.Batch">
         SELECT <include refid="batchColumns"/>
         FROM reconciliation_batch
-        <if test="before != null">WHERE business_date &lt; #{before}</if>
+        <where>
+            <if test="before != null">AND business_date &lt; #{before}</if>
+            <if test="status != null">AND status = #{status}</if>
+        </where>
         ORDER BY business_date DESC
         LIMIT #{limit}
     </select>

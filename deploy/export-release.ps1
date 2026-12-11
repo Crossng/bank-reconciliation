@@ -50,7 +50,8 @@ $staging = (New-Item -ItemType Directory (Join-Path $output ".stage-$suffix")).F
 $temporaryArchive = Join-Path $output ".archive-$suffix.tar.gz"
 try {
     foreach ($file in @(
-        'deploy/README.md', 'deploy/compose.yaml', 'deploy/db.ps1',
+        'deploy/README.md', 'deploy/LAUNCH_CHECKLIST.md', 'deploy/compose.yaml',
+        'deploy/db.ps1', 'deploy/db.sh', 'deploy/preflight.sh',
         'deploy/mysql/init-accounts.sh', 'deploy/mysql/apply-runtime-grants.sh', 'deploy/nginx/default.conf'
     )) {
         $target = Join-Path $staging $file
