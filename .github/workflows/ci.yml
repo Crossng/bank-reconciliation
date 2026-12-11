@@ -107,3 +107,17 @@ jobs:
             sleep 2
           done
           npm run test:browser
+
+  linux-production-deployment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RECON_IMAGE_TAG: ci-production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and load deployment images
+        run: |
+          docker compose -f deploy/compose.yaml build app
+          docker compose -f deploy/compose.yaml pull db proxy
+      - name: Verify mounted secrets and fresh HTTPS deployment
+        run: sudo --preserve-env=RECON_IMAGE_TAG bash scripts/test-production-deployment.sh

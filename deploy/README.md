@@ -92,3 +92,11 @@ docker compose -p bank-reconciliation-recovery -f deploy/compose.yaml up -d --wa
   bash deploy/db.sh restore-empty deploy/backups/reconciliation-before-release.sql --project bank-reconciliation-recovery
   ```
 - 完整上线检查清单、监控告警基线与应急回滚步骤见 [上线检查清单](LAUNCH_CHECKLIST.md)。
+
+CI 会用模拟凭据测试 Linux 空库部署。脚本先验证容器读不到的文件会被预检拒绝，再修正模拟凭据的归属，完成空库启动和 HTTPS 探针检查。复测前先构建应用镜像并加载 MySQL 和 Nginx 镜像。
+
+```bash
+RECON_IMAGE_TAG=ci-production docker compose -f deploy/compose.yaml build app
+docker compose -f deploy/compose.yaml pull db proxy
+sudo bash scripts/test-production-deployment.sh
+```
