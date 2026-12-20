@@ -91,9 +91,10 @@ docker compose -p bank-reconciliation-recovery -f deploy/compose.yaml up -d --wa
   bash deploy/db.sh backup deploy/backups/reconciliation-before-release.sql
   bash deploy/db.sh restore-empty deploy/backups/reconciliation-before-release.sql --project bank-reconciliation-recovery
   ```
+  迁移备份时，将 SQL 文件和同名的 `.sha256` 校验文件一并复制。两者改名时，保持校验文件名为「SQL 文件名 + `.sha256`」。恢复脚本校验本次传入的 SQL 文件。
 - 完整上线检查清单、监控告警基线与应急回滚步骤见 [上线检查清单](LAUNCH_CHECKLIST.md)。
 
-CI 会用模拟凭据测试 Linux 空库部署。脚本先验证容器读不到的文件会被预检拒绝，再修正模拟凭据的归属，完成空库启动和 HTTPS 探针检查。复测前先构建应用镜像并加载 MySQL 和 Nginx 镜像。
+CI 会用模拟凭据测试 Linux 空库部署。脚本验证挂载权限、空库启动和 HTTPS 探针，并在独立库演练改名备份的校验与恢复。复测前先构建应用镜像并加载 MySQL 和 Nginx 镜像。
 
 ```bash
 RECON_IMAGE_TAG=ci-production docker compose -f deploy/compose.yaml build app

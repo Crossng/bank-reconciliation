@@ -38,6 +38,34 @@ if [ -n "${ENV_FILE}" ]; then
 fi
 COMPOSE_ARGS+=(-p "${PROJECT}" -f "${SCRIPT_DIR}/compose.yaml")
 
+verify_backup_checksum() {
+    local checksum_file="$1"
+    local backup_file="$2"
+    local -a lines=()
+    local line expected actual
+
+    if ! command -v sha256sum >/dev/null 2>&1; then
+        echo "sha256sum is required to verify the supplied backup checksum." >&2
+        return 1
+    fi
+    if ! mapfile -t lines < "${checksum_file}" || [ "${#lines[@]}" -ne 1 ]; then
+        echo "Backup checksum file must contain exactly one SHA-256 record." >&2
+        return 1
+    fi
+    # GNU sha256sum prefixes an escaped filename record with a backslash.
+    line="${lines[0]#\\}"
+    if [[ ! "${line}" =~ ^([[:xdigit:]]{64})[[:blank:]] ]]; then
+        echo "Backup checksum file has an invalid SHA-256 record." >&2
+        return 1
+    fi
+    expected="${BASH_REMATCH[1],,}"
+    actual="$(sha256sum < "${backup_file}")" || return 1
+    if [ "${actual%% *}" != "${expected}" ]; then
+        echo "Backup checksum does not match the selected SQL file." >&2
+        return 1
+    fi
+}
+
 case "${ACTION}" in
     backup)
         umask 077
@@ -70,12 +98,18 @@ case "${ACTION}" in
         echo "Backup saved to ${TARGET_PATH} (mode 600)"
         ;;
     restore-empty)
-        if [ ! -s "${TARGET_PATH}" ]; then
+        if [ ! -f "${TARGET_PATH}" ]; then
+            echo "Backup file does not exist or is not a regular file: ${TARGET_PATH}" >&2
+            exit 1
+        fi
+        exec {backup_fd}< "${TARGET_PATH}"
+        # Keep the selected file open across verification and import.
+        if [ ! -s "/proc/self/fd/${backup_fd}" ]; then
             echo "Backup file does not exist or is empty: ${TARGET_PATH}" >&2
             exit 1
         fi
-        if [ -f "${TARGET_PATH}.sha256" ] && command -v sha256sum >/dev/null 2>&1; then
-            sha256sum -c "${TARGET_PATH}.sha256"
+        if [ -e "${TARGET_PATH}.sha256" ] || [ -L "${TARGET_PATH}.sha256" ]; then
+            verify_backup_checksum "${TARGET_PATH}.sha256" "/proc/self/fd/${backup_fd}"
         fi
         running="$(docker "${COMPOSE_ARGS[@]}" ps --status running --quiet app migrate)"
         if [ -n "${running}" ]; then
@@ -90,7 +124,7 @@ case "${ACTION}" in
                 exit 2
             fi
             exec mysql --protocol=socket -uroot --default-character-set=utf8mb4 bank_reconciliation
-        ' < "${TARGET_PATH}"
+        ' <&"${backup_fd}"
         echo "Restored ${TARGET_PATH} into the empty recovery database."
         ;;
     *)

@@ -15,6 +15,8 @@ RECON_SECRETS_DIR="$(mktemp -d)"
 export COMPOSE_PROJECT_NAME="bank-reconciliation-deploy-${test_id}"
 export RECON_SECRETS_DIR
 compose=(docker compose -f deploy/compose.yaml)
+recovery_project="${COMPOSE_PROJECT_NAME}-restore"
+recovery=("${compose[@]}" -p "${recovery_project}")
 
 cleanup() {
     local result=$?
@@ -22,6 +24,7 @@ cleanup() {
     if [ "${result}" -ne 0 ]; then
         "${compose[@]}" logs --tail 80 db db-accounts migrate db-permissions app proxy || true
     fi
+    "${recovery[@]}" down --volumes || true
     "${compose[@]}" down --volumes || true
     rm -rf -- "${RECON_SECRETS_DIR}"
     exit "${result}"
@@ -63,3 +66,37 @@ cert="${RECON_SECRETS_DIR}/tls-cert.pem"
 curl -fsS --max-time 10 --cacert "${cert}" "${health_url}"
 curl -fsSI --max-time 10 --cacert "${cert}" "${health_url}" >/dev/null
 printf '\nProduction deployment passed with restricted Linux secret permissions.\n'
+
+printf "%s\n" "INSERT INTO reconciliation_batch (business_date) VALUES ('2099-12-30');" |
+    "${compose[@]}" exec -T db sh -ec '
+        export MYSQL_PWD="$(cat /run/secrets/mysql-root)"
+        exec mysql --protocol=socket -uroot bank_reconciliation
+    '
+
+original="${RECON_SECRETS_DIR}/original backup.sql"
+relocated="${RECON_SECRETS_DIR}/recovery/renamed backup.sql"
+bash deploy/db.sh backup "${original}" --project "${COMPOSE_PROJECT_NAME}"
+mkdir -p "$(dirname "${relocated}")"
+cp -- "${original}" "${relocated}"
+cp -- "${original}.sha256" "${relocated}.sha256"
+
+"${recovery[@]}" up -d --no-build --pull never --wait --wait-timeout 120 db
+printf '%s\n' '-- synthetic modification' >> "${relocated}"
+restore_log="${RECON_SECRETS_DIR}/restore-negative.log"
+if bash deploy/db.sh restore-empty "${relocated}" --project "${recovery_project}" > "${restore_log}" 2>&1; then
+    echo "Restore accepted a modified copy while the original backup was still present." >&2
+    exit 1
+fi
+grep -F 'Backup checksum does not match the selected SQL file.' "${restore_log}" || { cat "${restore_log}"; exit 1; }
+
+cp -- "${original}" "${relocated}"
+bash deploy/db.sh restore-empty "${relocated}" --project "${recovery_project}"
+restored_date="$("${recovery[@]}" exec -T db sh -ec '
+    export MYSQL_PWD="$(cat /run/secrets/mysql-root)"
+    exec mysql --protocol=socket -uroot -NB bank_reconciliation
+' <<'SQL'
+SELECT business_date FROM reconciliation_batch;
+SQL
+)"
+[ "${restored_date}" = '2099-12-30' ]
+echo "Restore verified the renamed SQL file and recovered the synthetic batch."
