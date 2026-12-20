@@ -67,12 +67,18 @@ New-Item -ItemType Directory -Force deploy/backups | Out-Null
 ./deploy/db.ps1 backup deploy/backups/reconciliation-before-release.sql
 ```
 
-用独立 Compose 项目名启动一个空恢复库，验证备份后再切换业务入口。恢复前要求应用已停止、没有正在运行的迁移且目标业务库为空。
+备份会生成 SQL 和同名的 `.sha256` 校验文件，已有文件会保留。复制或重命名备份时保留这对文件，校验文件名使用「SQL 文件名 + `.sha256`」。
+
+用独立 Compose 项目名启动一个空恢复库。恢复期间保持应用、迁移任务及其他写入程序停止。脚本复制 SQL 到本地临时目录，校验该副本后再导入。因此临时目录需预留至少一个 SQL 文件大小的空间。
 
 ```powershell
 docker compose -p bank-reconciliation-recovery -f deploy/compose.yaml up -d --wait db
 ./deploy/db.ps1 restore-empty deploy/backups/reconciliation-before-release.sql -Project bank-reconciliation-recovery
 ```
+
+恢复只接受本项目的 InnoDB 逻辑备份。脚本使用临时数据库和限定写入权限的临时账号执行导入，检查必需表和存储引擎后一次性移入空的目标库。导入失败时可修复备份后重新执行。若 MySQL 或恢复进程被强制终止，先检查是否残留本次恢复创建的 `reconrestore…` 临时库和账号。恢复所在的 MySQL 实例需容纳一份完整的恢复数据。 [MySQL 表重命名说明](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html)
+
+对来源可信且确实没有校验文件的旧备份，PowerShell 可显式加 `-AllowUnverified`，Bash 可加 `--allow-unverified`。只要存在校验文件，恢复就要求其格式与校验值均正确。
 
 恢复库含版本记录。以匹配的发布镜像和独立 HTTPS 端口启动恢复应用，核对批次、差错状态和审计，再切换入口。恢复演练使用临时项目和临时端口。回退应用变更时配套使用旧版部署配置、已保存的镜像和兼容数据库版本。涉及数据库不兼容时，从发布前快照恢复到独立卷，保留原卷供核对。
 
@@ -91,10 +97,10 @@ docker compose -p bank-reconciliation-recovery -f deploy/compose.yaml up -d --wa
   bash deploy/db.sh backup deploy/backups/reconciliation-before-release.sql
   bash deploy/db.sh restore-empty deploy/backups/reconciliation-before-release.sql --project bank-reconciliation-recovery
   ```
-  迁移备份时，将 SQL 文件和同名的 `.sha256` 校验文件一并复制。两者改名时，保持校验文件名为「SQL 文件名 + `.sha256`」。恢复脚本校验本次传入的 SQL 文件。
+  Linux 备份目录需要使用支持硬链接的文件系统，以便发布文件时防止覆盖同名备份。
 - 完整上线检查清单、监控告警基线与应急回滚步骤见 [上线检查清单](LAUNCH_CHECKLIST.md)。
 
-CI 会用模拟凭据测试 Linux 空库部署。脚本验证挂载权限、空库启动和 HTTPS 探针，并在独立库演练改名备份的校验与恢复。复测前先构建应用镜像并加载 MySQL 和 Nginx 镜像。
+CI 会用模拟凭据验证 Linux 上的挂载权限、空库启动和 HTTPS 探针，并在独立库验证校验失败、导入中断和备份改名后的恢复。复测前先构建应用镜像并加载 MySQL 和 Nginx 镜像。
 
 ```bash
 RECON_IMAGE_TAG=ci-production docker compose -f deploy/compose.yaml build app

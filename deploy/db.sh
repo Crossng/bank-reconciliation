@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-    echo "Usage: $0 <backup|restore-empty> <sql-file-path> [--project <name>] [--env-file <file>]" >&2
+    echo "Usage: $0 <backup|restore-empty> <sql-file-path> [--project <name>] [--env-file <file>] [--allow-unverified]" >&2
     exit 1
 }
 
@@ -14,16 +14,24 @@ shift 2
 
 PROJECT="bank-reconciliation-release"
 ENV_FILE=""
+ALLOW_UNVERIFIED=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --project)
+            [ "$#" -ge 2 ] || usage
             PROJECT="$2"
             shift 2
             ;;
         --env-file)
+            [ "$#" -ge 2 ] || usage
             ENV_FILE="$2"
             shift 2
+            ;;
+        --allow-unverified)
+            [ "${ACTION}" = "restore-empty" ] || usage
+            ALLOW_UNVERIFIED=1
+            shift
             ;;
         *)
             usage
@@ -44,6 +52,18 @@ verify_backup_checksum() {
     local -a lines=()
     local line expected actual
 
+    if [ ! -e "${checksum_file}" ] && [ ! -L "${checksum_file}" ]; then
+        if [ "${ALLOW_UNVERIFIED}" -eq 1 ]; then
+            echo "Restoring a legacy backup without a checksum." >&2
+            return 0
+        fi
+        echo "Backup checksum file is missing. Use --allow-unverified only for a trusted legacy backup." >&2
+        return 1
+    fi
+    if [ ! -f "${checksum_file}" ]; then
+        echo "Backup checksum must be a regular file." >&2
+        return 1
+    fi
     if ! command -v sha256sum >/dev/null 2>&1; then
         echo "sha256sum is required to verify the supplied backup checksum." >&2
         return 1
@@ -54,7 +74,8 @@ verify_backup_checksum() {
     fi
     # GNU sha256sum prefixes an escaped filename record with a backslash.
     line="${lines[0]#\\}"
-    if [[ ! "${line}" =~ ^([[:xdigit:]]{64})[[:blank:]] ]]; then
+    line="${line%$'\r'}"
+    if [[ ! "${line}" =~ ^([[:xdigit:]]{64})([[:blank:]]|$) ]]; then
         echo "Backup checksum file has an invalid SHA-256 record." >&2
         return 1
     fi
@@ -69,62 +90,68 @@ verify_backup_checksum() {
 case "${ACTION}" in
     backup)
         umask 077
-        if [ -e "${TARGET_PATH}" ]; then
+        if [ -e "${TARGET_PATH}" ] || [ -L "${TARGET_PATH}" ] || [ -e "${TARGET_PATH}.sha256" ] || [ -L "${TARGET_PATH}.sha256" ]; then
             echo "Backup destination already exists: ${TARGET_PATH}" >&2
             exit 1
         fi
-        mkdir -p "$(dirname "${TARGET_PATH}")"
-        TMP_FILE="$(dirname "${TARGET_PATH}")/.reconciliation-$$.tmp"
-        trap 'rm -f "${TMP_FILE}"' EXIT
-        : > "${TMP_FILE}"
-        chmod 600 "${TMP_FILE}"
+        if ! command -v sha256sum >/dev/null 2>&1; then
+            echo "sha256sum is required to create a verified backup." >&2
+            exit 1
+        fi
+        directory="$(dirname -- "${TARGET_PATH}")"
+        filename="${TARGET_PATH##*/}"
+        if [ -z "${filename}" ]; then
+            echo "Specify a SQL filename for the backup." >&2
+            exit 1
+        fi
+        mkdir -p -- "${directory}"
+        staging="$(mktemp -d -- "${directory}/.reconciliation-XXXXXXXX")"
+        dump="${staging}/${filename}"
+        checksum="${dump}.sha256"
+        cleanup_backup() {
+            if [[ "${TARGET_PATH}.sha256" -ef "${checksum}" && ! "${TARGET_PATH}" -ef "${dump}" ]]; then
+                rm -f -- "${TARGET_PATH}.sha256"
+            fi
+            rm -f -- "${dump}" "${checksum}"
+            rmdir -- "${staging}"
+        }
+        trap cleanup_backup EXIT
         docker "${COMPOSE_ARGS[@]}" exec -T db sh -ec '
             export MYSQL_PWD="$(cat /run/secrets/mysql-root)"
             exec mysqldump --protocol=socket -uroot --single-transaction --quick --no-tablespaces \
                 --set-gtid-purged=OFF --skip-add-drop-table --default-character-set=utf8mb4 bank_reconciliation
-        ' > "${TMP_FILE}"
-        if [ ! -s "${TMP_FILE}" ]; then
+        ' > "${dump}"
+        if [ ! -s "${dump}" ]; then
             echo "MySQL returned an empty backup." >&2
             exit 1
         fi
-        chmod 600 "${TMP_FILE}"
-        mv "${TMP_FILE}" "${TARGET_PATH}"
-        chmod 600 "${TARGET_PATH}"
-        trap - EXIT
-        if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${TARGET_PATH}" > "${TARGET_PATH}.sha256"
-            chmod 600 "${TARGET_PATH}.sha256"
-        fi
-        echo "Backup saved to ${TARGET_PATH} (mode 600)"
+        (cd -- "${staging}" && sha256sum -- "${filename}") > "${checksum}"
+        # Publish the checksum first. A new SQL file is visible only with its checksum.
+        ln -T -- "${checksum}" "${TARGET_PATH}.sha256"
+        ln -T -- "${dump}" "${TARGET_PATH}"
+        echo "Backup and SHA-256 saved to ${TARGET_PATH} (mode 600)"
         ;;
     restore-empty)
         if [ ! -f "${TARGET_PATH}" ]; then
             echo "Backup file does not exist or is not a regular file: ${TARGET_PATH}" >&2
             exit 1
         fi
-        exec {backup_fd}< "${TARGET_PATH}"
-        # Keep the selected file open across verification and import.
-        if [ ! -s "/proc/self/fd/${backup_fd}" ]; then
-            echo "Backup file does not exist or is empty: ${TARGET_PATH}" >&2
+        umask 077
+        snapshot_dir="$(mktemp -d)"
+        snapshot="${snapshot_dir}/backup.sql"
+        trap 'rm -f -- "${snapshot}"; rmdir -- "${snapshot_dir}"' EXIT
+        cp -- "${TARGET_PATH}" "${snapshot}"
+        if [ ! -s "${snapshot}" ]; then
+            echo "Backup file is empty: ${TARGET_PATH}" >&2
             exit 1
         fi
-        if [ -e "${TARGET_PATH}.sha256" ] || [ -L "${TARGET_PATH}.sha256" ]; then
-            verify_backup_checksum "${TARGET_PATH}.sha256" "/proc/self/fd/${backup_fd}"
-        fi
+        verify_backup_checksum "${TARGET_PATH}.sha256" "${snapshot}"
         running="$(docker "${COMPOSE_ARGS[@]}" ps --status running --quiet app migrate)"
         if [ -n "${running}" ]; then
             echo "Stop the recovery app and wait for its migration to finish before restoring." >&2
             exit 1
         fi
-        docker "${COMPOSE_ARGS[@]}" exec -T db sh -ec '
-            export MYSQL_PWD="$(cat /run/secrets/mysql-root)"
-            tables=$(mysql --protocol=socket -uroot -NBe "SHOW TABLES" bank_reconciliation)
-            if [ -n "$tables" ]; then
-                echo "Recovery database must be empty." >&2
-                exit 2
-            fi
-            exec mysql --protocol=socket -uroot --default-character-set=utf8mb4 bank_reconciliation
-        ' <&"${backup_fd}"
+        docker "${COMPOSE_ARGS[@]}" exec -T db sh -ec "$(< "${SCRIPT_DIR}/mysql/restore-backup.sh")" < "${snapshot}"
         echo "Restored ${TARGET_PATH} into the empty recovery database."
         ;;
     *)

@@ -67,36 +67,88 @@ curl -fsS --max-time 10 --cacert "${cert}" "${health_url}"
 curl -fsSI --max-time 10 --cacert "${cert}" "${health_url}" >/dev/null
 printf '\nProduction deployment passed with restricted Linux secret permissions.\n'
 
-printf "%s\n" "INSERT INTO reconciliation_batch (business_date) VALUES ('2099-12-30');" |
-    "${compose[@]}" exec -T db sh -ec '
+database_sql() {
+    "${compose[@]}" -p "$1" exec -T db sh -ec '
         export MYSQL_PWD="$(cat /run/secrets/mysql-root)"
-        exec mysql --protocol=socket -uroot bank_reconciliation
+        exec mysql --protocol=socket -uroot -NB bank_reconciliation
     '
+}
+
+database_sql "${COMPOSE_PROJECT_NAME}" <<'SQL'
+INSERT INTO reconciliation_batch (business_date) VALUES ('2099-12-30');
+INSERT INTO discrepancy (business_date, transaction_id, kind, internal_amount, status)
+VALUES ('2099-12-30', 'SYNTHETIC-RESTORE', 'INTERNAL_ONLY', 12.34, 'IN_REVIEW');
+INSERT INTO discrepancy_audit (discrepancy_id, from_status, to_status, actor, note)
+VALUES (LAST_INSERT_ID(), 'OPEN', 'IN_REVIEW', 'ci-operator', 'Synthetic restore check');
+SQL
 
 original="${RECON_SECRETS_DIR}/original backup.sql"
 relocated="${RECON_SECRETS_DIR}/recovery/renamed backup.sql"
 bash deploy/db.sh backup "${original}" --project "${COMPOSE_PROJECT_NAME}"
 mkdir -p "$(dirname "${relocated}")"
 cp -- "${original}" "${relocated}"
-cp -- "${original}.sha256" "${relocated}.sha256"
 
 "${recovery[@]}" up -d --no-build --pull never --wait --wait-timeout 120 db
-printf '%s\n' '-- synthetic modification' >> "${relocated}"
 restore_log="${RECON_SECRETS_DIR}/restore-negative.log"
-if bash deploy/db.sh restore-empty "${relocated}" --project "${recovery_project}" > "${restore_log}" 2>&1; then
-    echo "Restore accepted a modified copy while the original backup was still present." >&2
-    exit 1
-fi
-grep -F 'Backup checksum does not match the selected SQL file.' "${restore_log}" || { cat "${restore_log}"; exit 1; }
+expect_restore_failure() {
+    local expected="$1"
+    shift
+    if bash deploy/db.sh restore-empty "$1" --project "${recovery_project}" "${@:2}" > "${restore_log}" 2>&1; then
+        echo "Restore unexpectedly succeeded for $1 (expected: ${expected})." >&2
+        exit 1
+    fi
+    grep -F "${expected}" "${restore_log}" || { cat "${restore_log}"; exit 1; }
+}
+
+expect_restore_failure 'Backup checksum file is missing.' "${relocated}"
+printf '%s\n' 'synthetic invalid checksum' > "${relocated}.sha256"
+expect_restore_failure 'invalid SHA-256 record.' "${relocated}" --allow-unverified
+
+cp -- "${original}.sha256" "${relocated}.sha256"
+printf '%s\n' '-- synthetic modification' >> "${relocated}"
+expect_restore_failure 'Backup checksum does not match the selected SQL file.' "${relocated}" --allow-unverified
+
+invalid="${RECON_SECRETS_DIR}/recovery/invalid.sql"
+cp -- "${original}" "${invalid}"
+# Fail after the dump has created its tables and populated the staged transaction batch.
+printf '%s\n' 'SELECT * FROM synthetic_missing_restore_table;' >> "${invalid}"
+sha256sum -- "${invalid}" > "${invalid}.sha256"
+expect_restore_failure 'synthetic_missing_restore_table' "${invalid}"
+untouched="$(database_sql "${recovery_project}" <<'SQL'
+SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'bank_reconciliation')
+     + (SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'reconrestore%')
+     + (SELECT COUNT(*) FROM mysql.user WHERE user LIKE 'reconrestore%');
+SQL
+)"
+[ "${untouched}" = '0' ]
+echo "Failed import left the recovery database empty and removed its temporary schema and account."
 
 cp -- "${original}" "${relocated}"
 bash deploy/db.sh restore-empty "${relocated}" --project "${recovery_project}"
-restored_date="$("${recovery[@]}" exec -T db sh -ec '
-    export MYSQL_PWD="$(cat /run/secrets/mysql-root)"
-    exec mysql --protocol=socket -uroot -NB bank_reconciliation
-' <<'SQL'
-SELECT business_date FROM reconciliation_batch;
+restored_data="$(database_sql "${recovery_project}" <<'SQL'
+SELECT CONCAT_WS('|', b.business_date, d.transaction_id, d.internal_amount, d.status, a.actor, a.note)
+FROM reconciliation_batch b
+JOIN discrepancy d ON d.business_date = b.business_date
+JOIN discrepancy_audit a ON a.discrepancy_id = d.id;
 SQL
 )"
-[ "${restored_date}" = '2099-12-30' ]
-echo "Restore verified the renamed SQL file and recovered the synthetic batch."
+[ "${restored_data}" = '2099-12-30|SYNTHETIC-RESTORE|12.34|IN_REVIEW|ci-operator|Synthetic restore check' ]
+
+count_foreign_keys() {
+    database_sql "$1" <<'SQL'
+SELECT COUNT(DISTINCT TABLE_NAME, CONSTRAINT_NAME) FROM information_schema.KEY_COLUMN_USAGE
+WHERE TABLE_SCHEMA = 'bank_reconciliation' AND REFERENCED_TABLE_SCHEMA = 'bank_reconciliation';
+SQL
+}
+
+foreign_keys="$(count_foreign_keys "${recovery_project}")"
+original_foreign_keys="$(count_foreign_keys "${COMPOSE_PROJECT_NAME}")"
+[ "${foreign_keys}" -gt 0 ]
+[ "${foreign_keys}" = "${original_foreign_keys}" ]
+expect_restore_failure 'Recovery database must be empty.' "${relocated}"
+echo "Restore recovered the synthetic batch, discrepancy, audit record and ${foreign_keys} foreign keys."
+
+"${recovery[@]}" up -d --no-build --pull never --wait --wait-timeout 150 app
+"${recovery[@]}" exec -T app curl --fail --silent --max-time 4 http://127.0.0.1:8080/actuator/health/readiness
+printf '\nRecovery application passed readiness with the restored Flyway history.\n'
+expect_restore_failure 'Stop the recovery app and wait for its migration to finish before restoring.' "${relocated}"
