@@ -2,9 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('backup', 'restore-empty')]
+    [ValidateSet('backup', 'restore-empty', 'restore-cleanup')]
     [string]$Action,
-    [Parameter(Mandatory)]
     [string]$Path,
     [string]$Project = 'bank-reconciliation-release',
     [string]$EnvFile,
@@ -17,10 +16,21 @@ if ($EnvFile) {
     $composeArgs += @('--env-file', (Resolve-Path -LiteralPath $EnvFile).ProviderPath)
 }
 $composeArgs += @('-p', $Project, '-f', (Join-Path $PSScriptRoot 'compose.yaml'))
-$file = [IO.Path]::GetFullPath($Path, (Get-Location).ProviderPath)
-$checksum = "$file.sha256"
 if ($AllowUnverified -and $Action -ne 'restore-empty') {
     throw '-AllowUnverified is only available for restore-empty.'
+}
+if ($Action -ne 'restore-cleanup') {
+    if (!$Path) { throw '-Path is required for backup and restore-empty.' }
+    $file = [IO.Path]::GetFullPath($Path, (Get-Location).ProviderPath)
+    $checksum = "$file.sha256"
+} elseif ($Path) {
+    throw 'restore-cleanup does not take a SQL path.'
+}
+
+function Assert-RecoveryStopped {
+    $running = & docker @composeArgs ps --status running --quiet app migrate
+    if ($LASTEXITCODE -ne 0) { throw 'Could not determine whether the recovery app or migration is running.' }
+    if ($running) { throw 'Stop the recovery app and wait for its migration to finish before restoring.' }
 }
 
 function New-PrivateStagingDirectory {
@@ -58,14 +68,14 @@ function Confirm-BackupChecksum {
 }
 
 function Invoke-MysqlTransfer {
-    param([string]$Command, [IO.Stream]$Stream, [bool]$ReadFromDatabase)
+    param([string]$Command, [IO.Stream]$Stream, [bool]$ReadFromDatabase, [string]$Shell = 'sh')
 
     $start = [Diagnostics.ProcessStartInfo]::new('docker')
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $ReadFromDatabase
     $start.RedirectStandardInput = !$ReadFromDatabase
-    foreach ($argument in ($composeArgs + @('exec', '-T', 'db', 'sh', '-ec', $Command))) {
+    foreach ($argument in ($composeArgs + @('exec', '-T', 'db', $Shell, '-ec', $Command))) {
         $start.ArgumentList.Add($argument)
     }
     $process = [Diagnostics.Process]::Start($start)
@@ -123,11 +133,12 @@ exec mysqldump --protocol=socket -uroot --single-transaction --quick --no-tables
         [IO.File]::Delete($temporaryChecksum)
         [IO.Directory]::Delete($directory)
     }
-} else {
+} elseif ($Action -eq 'restore-empty') {
     $directory = New-PrivateStagingDirectory ([IO.Path]::GetTempPath())
     $snapshot = Join-Path $directory 'backup.sql'
     try {
-        $stream = [IO.File]::Open($snapshot, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        $stream = [IO.FileStream]::new($snapshot, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite,
+            [IO.FileShare]::None, 1MB, [IO.FileOptions]::DeleteOnClose)
         try {
             $source = [IO.File]::OpenRead($file)
             try { $source.CopyTo($stream) }
@@ -135,17 +146,19 @@ exec mysqldump --protocol=socket -uroot --single-transaction --quick --no-tables
             if ($stream.Length -eq 0) { throw 'The backup file is empty.' }
             $stream.Position = 0
             Confirm-BackupChecksum -Stream $stream -ChecksumPath $checksum
-            $running = & docker @composeArgs ps --status running --quiet app migrate
-            if ($LASTEXITCODE -ne 0) { throw 'Could not determine whether the recovery app or migration is running.' }
-            if ($running) { throw 'Stop the recovery app and wait for its migration to finish before restoring.' }
+            Assert-RecoveryStopped
             $command = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'mysql/restore-backup.sh')).Replace("`r`n", "`n")
-            Invoke-MysqlTransfer -Stream $stream -ReadFromDatabase $false -Command $command
+            Invoke-MysqlTransfer -Stream $stream -ReadFromDatabase $false -Command $command -Shell 'bash'
             Write-Output "Restored $file into the empty recovery database."
         } finally {
             $stream.Dispose()
         }
     } finally {
-        [IO.File]::Delete($snapshot)
         [IO.Directory]::Delete($directory)
     }
+} else {
+    Assert-RecoveryStopped
+    $command = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'mysql/restore-backup.sh')).Replace("`r`n", "`n")
+    & docker @composeArgs exec -T db bash -ec $command -- cleanup
+    if ($LASTEXITCODE -ne 0) { throw "MySQL recovery cleanup exited with code $LASTEXITCODE." }
 }

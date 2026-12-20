@@ -14,7 +14,7 @@
    ```bash
    bash deploy/db.sh backup "deploy/backups/pre-release-$(date +%Y%m%d-%H%M%S).sql"
    ```
-4. 确认 CI 流水线中单元测试、ArchUnit 架构测试、MySQL 集成测试与 Playwright 浏览器验收全部通过。
+4. 核对包内清单的源码提交与验收记录。单元测试、ArchUnit、MySQL 集成测试和浏览器验收应与待发布提交对应。离线包的本地演练见 [离线交付验收](LOCAL_ACCEPTANCE.md)。
 
 ## 2. 发布与启动
 

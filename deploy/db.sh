@@ -3,14 +3,23 @@ set -euo pipefail
 
 usage() {
     echo "Usage: $0 <backup|restore-empty> <sql-file-path> [--project <name>] [--env-file <file>] [--allow-unverified]" >&2
+    echo "       $0 restore-cleanup [--project <name>] [--env-file <file>]" >&2
     exit 1
 }
 
-[ $# -lt 2 ] && usage
+[ $# -lt 1 ] && usage
 
 ACTION="$1"
-TARGET_PATH="$2"
-shift 2
+shift
+case "${ACTION}" in
+    backup|restore-empty)
+        [ $# -ge 1 ] && [ -n "$1" ] || usage
+        TARGET_PATH="$1"
+        shift
+        ;;
+    restore-cleanup) ;;
+    *) usage ;;
+esac
 
 PROJECT="bank-reconciliation-release"
 ENV_FILE=""
@@ -45,6 +54,15 @@ if [ -n "${ENV_FILE}" ]; then
     COMPOSE_ARGS+=(--env-file "${ENV_FILE}")
 fi
 COMPOSE_ARGS+=(-p "${PROJECT}" -f "${SCRIPT_DIR}/compose.yaml")
+
+require_recovery_stopped() {
+    local running
+    running="$(docker "${COMPOSE_ARGS[@]}" ps --status running --quiet app migrate)"
+    if [ -n "${running}" ]; then
+        echo "Stop the recovery app and wait for its migration to finish before restoring." >&2
+        return 1
+    fi
+}
 
 verify_backup_checksum() {
     local checksum_file="$1"
@@ -140,21 +158,27 @@ case "${ACTION}" in
         snapshot_dir="$(mktemp -d)"
         snapshot="${snapshot_dir}/backup.sql"
         trap 'rm -f -- "${snapshot}"; rmdir -- "${snapshot_dir}"' EXIT
-        cp -- "${TARGET_PATH}" "${snapshot}"
-        if [ ! -s "${snapshot}" ]; then
+        : > "${snapshot}"
+        exec {snapshot_input}< "${snapshot}"
+        exec {snapshot_output}> "${snapshot}"
+        # Unlink before copying so the kernel reclaims SQL even after a forced exit.
+        rm -- "${snapshot}"
+        rmdir -- "${snapshot_dir}"
+        trap - EXIT
+        cat -- "${TARGET_PATH}" >&"${snapshot_output}"
+        exec {snapshot_output}>&-
+        snapshot_fd="/proc/$$/fd/${snapshot_input}"
+        if [ ! -s "${snapshot_fd}" ]; then
             echo "Backup file is empty: ${TARGET_PATH}" >&2
             exit 1
         fi
-        verify_backup_checksum "${TARGET_PATH}.sha256" "${snapshot}"
-        running="$(docker "${COMPOSE_ARGS[@]}" ps --status running --quiet app migrate)"
-        if [ -n "${running}" ]; then
-            echo "Stop the recovery app and wait for its migration to finish before restoring." >&2
-            exit 1
-        fi
-        docker "${COMPOSE_ARGS[@]}" exec -T db sh -ec "$(< "${SCRIPT_DIR}/mysql/restore-backup.sh")" < "${snapshot}"
+        verify_backup_checksum "${TARGET_PATH}.sha256" "${snapshot_fd}"
+        require_recovery_stopped
+        docker "${COMPOSE_ARGS[@]}" exec -T db bash -ec "$(< "${SCRIPT_DIR}/mysql/restore-backup.sh")" <&"${snapshot_input}"
         echo "Restored ${TARGET_PATH} into the empty recovery database."
         ;;
-    *)
-        usage
+    restore-cleanup)
+        require_recovery_stopped
+        docker "${COMPOSE_ARGS[@]}" exec -T db bash -ec "$(< "${SCRIPT_DIR}/mysql/restore-backup.sh")" -- cleanup </dev/null
         ;;
 esac

@@ -10,15 +10,23 @@
 
 ```powershell
 docker image load --input images.tar
+```
+
+导入镜像后，按下文准备凭据和人员账号。生成账号哈希时，使用 `release.env` 中的应用版本。使用原有 Compose 项目名升级时，先完成备份再停止旧的入口和应用。Linux 节点先执行 `bash deploy/preflight.sh --env-file release.env`，通过后启动：
+
+```powershell
 docker compose --env-file release.env -p bank-reconciliation-release -f deploy/compose.yaml up -d --no-build --pull never --wait
 ```
 
-导入镜像后，按下面第 1、2 步准备目标机的密钥文件。生成账号哈希时，使用 `release.env` 中的应用版本。Linux 节点先执行 `bash deploy/preflight.sh --env-file release.env`，通过后再启动。使用原有 Compose 项目名升级时，请先完成备份并停止旧的入口和应用。备份或恢复命令可加 `-EnvFile release.env` 使用本包的配置。
+备份或恢复命令可加 `-EnvFile release.env` 使用本包的配置。包内容、镜像与隔离环境的验收见 [离线交付验收](LOCAL_ACCEPTANCE.md)。
 
-维护者可在源码目录打包已验收并存在于本机的镜像。脚本将压缩包和 SHA-256 校验文件输出到 `target/release`。
+维护者在干净的 Git 工作树构建对应提交的应用镜像后可打包。脚本核对镜像的源码提交标签，输出压缩包与 SHA-256 校验文件到 `target/release`。可用 `-OutputDirectory` 指定其他本地目录。
 
 ```powershell
-./deploy/export-release.ps1 -Version 2026.12.11-1
+$revision = git rev-parse HEAD
+$version = "local-rc-$(git rev-parse --short HEAD)"
+docker build --platform linux/amd64 --label "org.opencontainers.image.revision=$revision" -t "bank-reconciliation:$version" .
+./deploy/export-release.ps1 -Version $version
 ```
 
 ## 准备发布
@@ -76,7 +84,13 @@ docker compose -p bank-reconciliation-recovery -f deploy/compose.yaml up -d --wa
 ./deploy/db.ps1 restore-empty deploy/backups/reconciliation-before-release.sql -Project bank-reconciliation-recovery
 ```
 
-恢复只接受本项目的 InnoDB 逻辑备份。脚本使用临时数据库和限定写入权限的临时账号执行导入，检查必需表和存储引擎后一次性移入空的目标库。导入失败时可修复备份后重新执行。若 MySQL 或恢复进程被强制终止，先检查是否残留本次恢复创建的 `reconrestore…` 临时库和账号。恢复所在的 MySQL 实例需容纳一份完整的恢复数据。 [MySQL 表重命名说明](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html)
+恢复接受本项目的 InnoDB 逻辑备份。脚本使用临时数据库和限定写入权限的临时账号执行导入，检查必需表和存储引擎后一次性移入空的目标库。同一实例一次只允许一个恢复进程，`recon_recovery_control` 记录本次恢复创建的临时对象。恢复所在的 MySQL 实例需容纳一份完整的恢复数据。 [MySQL 表重命名说明](https://dev.mysql.com/doc/refman/8.4/en/rename-table.html)
+
+MySQL 或恢复进程被强制终止后，在恢复实例重新就绪且应用仍停止的情况下，可重跑 `restore-empty`。脚本会先清理上次登记的临时对象。也可以先单独执行 `restore-cleanup`。若终止发生在表已移入目标库之后，目标已有完整表，重新导入会被拒绝，此时应核对已恢复的数据。`restore-cleanup` 只清理登记的对象，升级前旧脚本留下的临时对象需要核对来源后单独处理。保留内部记录数据库以支持重试。
+
+```powershell
+./deploy/db.ps1 restore-cleanup -Project bank-reconciliation-recovery
+```
 
 对来源可信且确实没有校验文件的旧备份，PowerShell 可显式加 `-AllowUnverified`，Bash 可加 `--allow-unverified`。只要存在校验文件，恢复就要求其格式与校验值均正确。
 
@@ -96,11 +110,12 @@ docker compose -p bank-reconciliation-recovery -f deploy/compose.yaml up -d --wa
   ```bash
   bash deploy/db.sh backup deploy/backups/reconciliation-before-release.sql
   bash deploy/db.sh restore-empty deploy/backups/reconciliation-before-release.sql --project bank-reconciliation-recovery
+  bash deploy/db.sh restore-cleanup --project bank-reconciliation-recovery
   ```
   Linux 备份目录需要使用支持硬链接的文件系统，以便发布文件时防止覆盖同名备份。
 - 完整上线检查清单、监控告警基线与应急回滚步骤见 [上线检查清单](LAUNCH_CHECKLIST.md)。
 
-CI 会用模拟凭据验证 Linux 上的挂载权限、空库启动和 HTTPS 探针，并在独立库验证校验失败、导入中断和备份改名后的恢复。复测前先构建应用镜像并加载 MySQL 和 Nginx 镜像。
+部署验收脚本使用模拟凭据验证 Linux 上的挂载权限、空库启动和 HTTPS 探针，并在独立库验证校验失败、导入中断和备份改名后的恢复。大文件和强制终止演练见 [离线交付验收](LOCAL_ACCEPTANCE.md)。复测前先构建应用镜像并加载 MySQL 和 Nginx 镜像。
 
 ```bash
 RECON_IMAGE_TAG=ci-production docker compose -f deploy/compose.yaml build app
