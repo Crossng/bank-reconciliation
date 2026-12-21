@@ -77,8 +77,9 @@ try {
         Copy-Item -LiteralPath (Join-Path $repo $file) -Destination $target
     }
 
-    @("RECON_IMAGE_TAG=$Version", "MYSQL_IMAGE=$mysql", "NGINX_IMAGE=$nginx") |
-        Set-Content -LiteralPath (Join-Path $staging 'release.env') -Encoding utf8
+    # The Linux acceptance commands source this file with Bash.
+    $environment = @("RECON_IMAGE_TAG=$Version", "MYSQL_IMAGE=$mysql", "NGINX_IMAGE=$nginx")
+    [IO.File]::WriteAllText((Join-Path $staging 'release.env'), (($environment -join "`n") + "`n"))
     [ordered]@{ version = $Version; platform = $platform; sourceCommit = $revision; images = $imageIds } |
         ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $staging 'manifest.json') -Encoding utf8
 
