@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 
@@ -25,6 +26,26 @@ public final class Statement {
     public String fingerprint() {
         return fingerprint;
     }
+
+    public Differences compareWith(List<Entry> original) {
+        var remaining = new HashMap<String, Entry>();
+        for (Entry entry : original) {
+            remaining.put(entry.transactionId(), entry);
+        }
+        int added = 0;
+        int changed = 0;
+        for (Entry entry : entries) {
+            Entry previous = remaining.remove(entry.transactionId());
+            if (previous == null) {
+                added++;
+            } else if (!entry.equals(previous)) {
+                changed++;
+            }
+        }
+        return new Differences(added, remaining.size(), changed);
+    }
+
+    public record Differences(int added, int missing, int changed) {}
 
     private static String calculateFingerprint(List<Entry> entries) {
         try {

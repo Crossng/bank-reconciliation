@@ -35,12 +35,54 @@
         SELECT <include refid="discrepancyColumns"/>
         FROM discrepancy
         WHERE status = #{status}
+        <if test="filter != null and filter.businessDate != null">AND business_date = #{filter.businessDate}</if>
+        <if test="filter != null and filter.kind != null">AND kind = #{filter.kind}</if>
+        <if test="filter != null and filter.transactionId != null">AND transaction_id = #{filter.transactionId}</if>
         <if test="afterDate != null">
             AND (business_date &gt; #{afterDate}
                  OR (business_date = #{afterDate} AND id &gt; #{afterId}))
         </if>
         ORDER BY business_date, id
         LIMIT #{limit}
+    </select>
+
+    <select id="countByStatus" resultType="long">
+        SELECT COUNT(*)
+        FROM discrepancy
+        WHERE status = #{status}
+    </select>
+
+    <select id="summary" resultType="com.portfolio.reconciliation.discrepancy.domain.DiscrepancySummary">
+        SELECT
+            COUNT(*) AS total_count,
+            CAST(COALESCE(SUM(CASE WHEN status = 'OPEN' THEN 1 ELSE 0 END), 0) AS SIGNED) AS open_count,
+            CAST(COALESCE(SUM(CASE WHEN status = 'IN_REVIEW' THEN 1 ELSE 0 END), 0) AS SIGNED) AS in_review_count,
+            CAST(COALESCE(SUM(CASE WHEN status = 'CLOSED' THEN 1 ELSE 0 END), 0) AS SIGNED) AS closed_count,
+            CAST(COALESCE(SUM(CASE WHEN kind = 'INTERNAL_ONLY' THEN 1 ELSE 0 END), 0) AS SIGNED) AS internal_only_count,
+            CAST(COALESCE(SUM(CASE WHEN kind = 'CHANNEL_ONLY' THEN 1 ELSE 0 END), 0) AS SIGNED) AS channel_only_count,
+            CAST(COALESCE(SUM(CASE WHEN kind = 'AMOUNT_MISMATCH' THEN 1 ELSE 0 END), 0) AS SIGNED) AS amount_mismatch_count,
+            CAST(COALESCE(SUM(CASE WHEN kind = 'CURRENCY_MISMATCH' THEN 1 ELSE 0 END), 0) AS SIGNED) AS currency_mismatch_count
+        FROM discrepancy
+        WHERE business_date = #{date}
+    </select>
+
+    <select id="currencyExposures" resultType="com.portfolio.reconciliation.discrepancy.domain.CurrencyExposure">
+        SELECT
+            currency,
+            COALESCE(SUM(internal_amount), 0.00) AS internal_total,
+            COALESCE(SUM(channel_amount), 0.00) AS channel_total,
+            COALESCE(SUM(internal_amount), 0.00) - COALESCE(SUM(channel_amount), 0.00) AS net_difference
+        FROM (
+            SELECT internal_currency AS currency, internal_amount, CAST(0.00 AS DECIMAL(19, 2)) AS channel_amount
+            FROM discrepancy
+            WHERE business_date = #{date} AND internal_currency IS NOT NULL
+            UNION ALL
+            SELECT channel_currency AS currency, CAST(0.00 AS DECIMAL(19, 2)) AS internal_amount, channel_amount
+            FROM discrepancy
+            WHERE business_date = #{date} AND channel_currency IS NOT NULL
+        ) legs
+        GROUP BY currency
+        ORDER BY currency
     </select>
 
     <update id="submit">

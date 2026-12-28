@@ -15,9 +15,11 @@ public interface BatchRepository {
 
     Batch lockBatch(LocalDate date);
 
-    List<Batch> history(LocalDate before, int limit);
+    List<Batch> history(LocalDate before, Batch.Status status, int limit);
 
     List<StatementImport> findImports(LocalDate date);
+
+    List<Statement.Entry> findEntries(LocalDate date, StatementSource source);
 
     void insertImport(LocalDate date, StatementSource source, String fingerprint, int size, String actor);
 

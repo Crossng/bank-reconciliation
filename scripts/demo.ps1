@@ -38,6 +38,15 @@ $channelPayload = @{ Form = @{ file = Get-Item -LiteralPath (Join-Path $examples
 $internal = Invoke-ApiPost "$batchUrl/imports/INTERNAL" $operator $internalPayload
 $channel = Invoke-ApiPost "$batchUrl/imports/CHANNEL" $operator $channelPayload
 $duplicate = Invoke-ApiPost "$batchUrl/imports/INTERNAL" $operator $internalPayload
+$conflict = Invoke-ApiPost "$batchUrl/imports/CHANNEL" $operator @{
+    Form = $internalPayload.Form
+    SkipHttpErrorCheck = $true
+}
+if ($conflict.status -ne 409 -or $conflict.code -ne 'STATEMENT_CONFLICT' -or
+    $conflict.differences.added -ne 1 -or $conflict.differences.missing -ne 1 -or
+    $conflict.differences.changed -ne 2) {
+    throw 'Expected the original channel statement to be preserved with a conflict summary.'
+}
 $batch = Invoke-ApiPost "$batchUrl/run" $operator
 if (!$duplicate.duplicate -or $batch.status -ne 'SUCCEEDED' -or $batch.differenceCount -ne 4) {
     throw 'Expected a duplicate import and four reconciled discrepancies.'
@@ -67,6 +76,7 @@ if ($details.discrepancy.status -ne 'CLOSED' -or $details.audit.Count -ne 2) {
     newInternalImport = !$internal.duplicate
     newChannelImport = !$channel.duplicate
     duplicateImport = $duplicate.duplicate
+    conflictDifferences = $conflict.differences
     batch = $batch
     discrepancyKinds = @($discrepancies.items.kind)
     reviewedCase = $details

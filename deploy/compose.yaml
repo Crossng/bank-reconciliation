@@ -10,8 +10,7 @@ services:
     volumes:
       - database:/var/lib/mysql
       - db-socket:/var/run/mysqld
-      - ./mysql/init-accounts.sh:/docker-entrypoint-initdb.d/10-accounts.sh:ro
-    secrets: [mysql-root, mysql-app, mysql-migrator]
+    secrets: [mysql-root]
     networks: [database-net]
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
@@ -19,6 +18,20 @@ services:
       timeout: 3s
       retries: 30
     stop_grace_period: 45s
+
+  db-accounts:
+    image: ${MYSQL_IMAGE:-mysql:${MYSQL_IMAGE_TAG:-8.4}}
+    user: "0:0"
+    entrypoint: ["sh", "/usr/local/bin/provision-accounts.sh"]
+    network_mode: none
+    read_only: true
+    volumes:
+      - db-socket:/var/run/mysqld:ro
+      - ./mysql/provision-accounts.sh:/usr/local/bin/provision-accounts.sh:ro
+    secrets: [mysql-root, mysql-app, mysql-migrator]
+    depends_on:
+      db:
+        condition: service_healthy
 
   migrate:
     image: bank-reconciliation:${RECON_IMAGE_TAG:-release}
@@ -30,8 +43,8 @@ services:
       MIGRATION_PASSWORD_FILE: /run/secrets/mysql-migrator
     secrets: [mysql-migrator]
     depends_on:
-      db:
-        condition: service_healthy
+      db-accounts:
+        condition: service_completed_successfully
     networks: [database-net]
     read_only: true
     tmpfs:
@@ -41,6 +54,7 @@ services:
 
   db-permissions:
     image: ${MYSQL_IMAGE:-mysql:${MYSQL_IMAGE_TAG:-8.4}}
+    user: "0:0"
     entrypoint: ["sh", "/usr/local/bin/apply-runtime-grants.sh"]
     network_mode: none
     read_only: true
