@@ -83,6 +83,54 @@ class ReconciliationIT {
     }
 
     @Test
+    void conflictingUploadComparesOnlyTheSelectedSourceAndKeepsTheReviewedBatch() throws Exception {
+        LocalDate date = newTestDate();
+        importBoth(date);
+        mvc.perform(authorized(post("/api/batches/{date}/run", date), OPERATOR))
+                .andExpect(jsonPath("$.differenceCount").value(4));
+        long id = amountDiscrepancyId(date);
+        mvc.perform(action("submit", id, OPERATOR)).andExpect(status().isOk());
+        mvc.perform(action("review", id, REVIEWER)).andExpect(status().isOk());
+
+        // A changed amount and currency on the same transaction count as a single change.
+        String changed = HEADER + "CURRENCY,60.00,CNY\nAMOUNT,50.00,USD\nMATCH,100.0,CNY\nchannel,70.00,CNY\n";
+        mvc.perform(upload(date, "CHANNEL", changed))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("STATEMENT_CONFLICT"))
+                .andExpect(jsonPath("$.differences.added").value(1))
+                .andExpect(jsonPath("$.differences.missing").value(1))
+                .andExpect(jsonPath("$.differences.changed").value(2));
+        mvc.perform(upload(date, "CHANNEL", CHANNEL))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.duplicate").value(true));
+        assertThat(database.queryForObject("""
+                SELECT amount FROM statement_entry
+                WHERE business_date = ? AND source = 'CHANNEL' AND transaction_id = 'AMOUNT'
+                """, java.math.BigDecimal.class, date)).isEqualByComparingTo("49.99");
+        mvc.perform(get("/api/discrepancies/{id}", id).header(HttpHeaders.AUTHORIZATION, REVIEWER))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.discrepancy.status").value("CLOSED"))
+                .andExpect(jsonPath("$.audit.length()").value(2));
+    }
+
+    @Test
+    void concurrentDifferentUploadsKeepOnlyOneOriginalAndReportTheConflict() throws Exception {
+        LocalDate date = newTestDate();
+        String empty = HEADER;
+        assertThat(parallelRequests(upload(date, "INTERNAL", empty), upload(date, "INTERNAL", INTERNAL)))
+                .containsExactlyInAnyOrder(201, 409);
+        assertThat(count("statement_import", date)).isEqualTo(1);
+        int savedRows = count("statement_entry", date);
+        assertThat(savedRows).isIn(0, 4);
+        mvc.perform(upload(date, "INTERNAL", savedRows == 0 ? INTERNAL : empty))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.differences.added").value(4 - savedRows))
+                .andExpect(jsonPath("$.differences.missing").value(savedRows))
+                .andExpect(jsonPath("$.differences.changed").value(0));
+        mvc.perform(upload(date, "INTERNAL", savedRows == 0 ? empty : INTERNAL))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.duplicate").value(true));
+    }
+
+    @Test
     void failedImportRollsBackEarlierChunksAndCanBeUploadedAgain() throws Exception {
         LocalDate date = newTestDate();
         var csv = new StringBuilder(HEADER);

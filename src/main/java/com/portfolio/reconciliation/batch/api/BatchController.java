@@ -2,6 +2,7 @@ package com.portfolio.reconciliation.batch.api;
 
 import com.portfolio.reconciliation.batch.application.BatchService;
 import com.portfolio.reconciliation.batch.domain.Batch;
+import com.portfolio.reconciliation.batch.domain.StatementConflictException;
 import com.portfolio.reconciliation.batch.domain.StatementSource;
 import com.portfolio.reconciliation.shared.domain.BusinessDates;
 import jakarta.validation.constraints.Max;
@@ -12,7 +13,9 @@ import java.time.LocalDate;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -50,6 +53,14 @@ class BatchController {
             var result = service.importStatement(date, source, input, principal.getName());
             return ResponseEntity.status(result.duplicate() ? HttpStatus.OK : HttpStatus.CREATED).body(result);
         }
+    }
+
+    @ExceptionHandler(StatementConflictException.class)
+    ProblemDetail statementConflict(StatementConflictException exception) {
+        var problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, exception.getMessage());
+        problem.setProperty("code", exception.code());
+        problem.setProperty("differences", exception.differences());
+        return problem;
     }
 
     @PostMapping("/{date}/run")

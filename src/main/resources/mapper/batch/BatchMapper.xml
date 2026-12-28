@@ -42,6 +42,12 @@
         ORDER BY source
     </select>
 
+    <select id="findEntries" resultType="com.portfolio.reconciliation.batch.domain.Statement$Entry">
+        SELECT transaction_id, amount, currency
+        FROM statement_entry
+        WHERE business_date = #{date} AND source = #{source}
+    </select>
+
     <insert id="insertImport">
         INSERT INTO statement_import (business_date, source, content_sha256, row_count, imported_by)
         VALUES (#{date}, #{source}, #{fingerprint}, #{size}, #{actor})

@@ -2,6 +2,7 @@ package com.portfolio.reconciliation.batch.application;
 
 import com.portfolio.reconciliation.batch.domain.Batch;
 import com.portfolio.reconciliation.batch.domain.Statement;
+import com.portfolio.reconciliation.batch.domain.StatementConflictException;
 import com.portfolio.reconciliation.batch.domain.StatementImport;
 import com.portfolio.reconciliation.batch.domain.StatementSource;
 import com.portfolio.reconciliation.shared.domain.BusinessDates;
@@ -58,7 +59,8 @@ public class BatchService {
                         return new ImportResult(existing, true);
                     }
                     countImport(source, "conflict");
-                    throw conflict("STATEMENT_CONFLICT", "A different statement already exists for this date and source");
+                    var original = repository.findEntries(date, source);
+                    throw new StatementConflictException(statement.compareWith(original));
                 }
             }
             if (batch.attemptCount() > 0) {

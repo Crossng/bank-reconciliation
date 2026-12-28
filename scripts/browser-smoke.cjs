@@ -43,6 +43,9 @@ async function verifyWorkbench() {
         await upload(page, "内部交易流水 CSV", "internal.csv", "导入流水");
         await upload(page, "渠道账单 CSV", "channel.csv", "导入账单");
         await upload(page, "内部交易流水 CSV", "internal.csv", "导入流水", "已返回原回执");
+        await upload(page, "渠道账单 CSV", "internal.csv", "导入账单",
+            "新增 1 笔、缺少 1 笔、金额或币种变更 2 笔。已保留原账单");
+        await upload(page, "渠道账单 CSV", "channel.csv", "导入账单", "已返回原回执");
         await page.route("**/api/batches/" + date + "/run", route => route.abort("failed"), { times: 1 });
         await page.getByRole("button", { name: "执行对账" }).click();
         await page.locator("#notification").filter({ hasText: "恢复后请先查询当前状态" }).waitFor();

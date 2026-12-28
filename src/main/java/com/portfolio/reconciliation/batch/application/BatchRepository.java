@@ -19,6 +19,8 @@ public interface BatchRepository {
 
     List<StatementImport> findImports(LocalDate date);
 
+    List<Statement.Entry> findEntries(LocalDate date, StatementSource source);
+
     void insertImport(LocalDate date, StatementSource source, String fingerprint, int size, String actor);
 
     void insertEntries(LocalDate date, StatementSource source, List<Statement.Entry> entries);

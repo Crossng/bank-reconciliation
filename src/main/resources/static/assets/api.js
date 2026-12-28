@@ -40,6 +40,11 @@ export function createClient() {
             .catch(() => { throw new RequestError(0, serviceUnavailable); });
         if (!response.ok) {
             const info = await response.json().catch(() => ({}));
+            if (info.code === "STATEMENT_CONFLICT" && info.differences) {
+                const { added, missing, changed } = info.differences;
+                throw new RequestError(response.status,
+                    `与原账单相比，本次文件新增 ${added} 笔、缺少 ${missing} 笔、金额或币种变更 ${changed} 笔。已保留原账单，请核对业务日期和文件。`);
+            }
             const message = errorMessages[info.code] ?? info.detail ?? fallback(response.status);
             throw new RequestError(response.status, message);
         }
